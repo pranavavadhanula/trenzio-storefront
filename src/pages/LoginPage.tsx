@@ -4,6 +4,7 @@ import { useShop } from '../context/ShopContext';
 import { Eye, EyeOff, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { shopifyCustomerAccessTokenCreate } from '../services/shopify';
 import { LuxurySnowfall } from '../components/LuxurySnowfall';
+import { AuthEditorialPanel } from '../components/auth/AuthEditorialPanel';
 import {
   registerUser,
   authenticateUser,
@@ -323,7 +324,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       <LuxurySnowfall count={36} theme="dark-particles" />
 
       {/* Centered Modal Card matching the exact Dribbble reference */}
-      <div className="relative z-10 w-full max-w-4xl bg-white rounded-2xl sm:rounded-3xl shadow-xl overflow-hidden grid grid-cols-1 md:grid-cols-2">
+      <div className="relative z-10 w-full max-w-4xl bg-white rounded-2xl sm:rounded-3xl shadow-xl overflow-hidden grid grid-cols-1 md:grid-cols-2 auth-card-in">
         
         {/* LEFT COLUMN: Clean Minimalist Auth Form */}
         <div className="p-6 sm:p-8 lg:p-10 flex flex-col justify-between bg-white relative z-10">
@@ -588,29 +589,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
           <div /> {/* Bottom spacing */}
         </div>
 
-        {/* RIGHT COLUMN: The exact red editorial photo from the reference */}
-        <div className="relative w-full h-full min-h-[460px] md:min-h-full overflow-hidden bg-[#BA2C17] hidden md:block">
-          {/* Subtle Campaign Snowfall Layer */}
-          <LuxurySnowfall count={18} isContainerRelative theme="light-particles" />
-
-          {/* Top Brand & Tagline */}
-          <div className="absolute top-6 sm:top-7 left-6 sm:left-8 z-10 flex items-center gap-2 select-none">
-            <span className="text-[11px] sm:text-xs font-medium tracking-[0.28em] text-white uppercase font-sans">
-              TREVORI
-            </span>
-            <span className="text-white/40 text-[10px]">&bull;</span>
-            <span className="text-[10px] sm:text-[11px] tracking-[0.22em] text-white/85 uppercase font-light font-sans">
-              WEAR YOUR PERSPECTIVE
-            </span>
-          </div>
-
-          {/* Exact Photo Cropped from the User Image */}
-          <img
-            src="/images/auth/login_editorial_red.jpg"
-            alt="Editorial Campaign Red Lighting with Sunglasses"
-            className="w-full h-full object-cover object-left"
-          />
-        </div>
+        {/* RIGHT COLUMN: Animated editorial campaign panel (shared by Login & Sign Up) */}
+        <AuthEditorialPanel />
 
       </div>
     </div>
