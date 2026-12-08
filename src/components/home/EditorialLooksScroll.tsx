@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Sparkles } from 'lucide-react';
 
@@ -68,7 +68,6 @@ const EDITORIAL_LOOKS: LookItem[] = [
 
 export const EditorialLooksScroll: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const [isHovered, setIsHovered] = useState(false);
   const isHoveredRef = useRef(false);
 
   // Triple set of looks for truly seamless, infinite perpetual motion
@@ -122,12 +121,10 @@ export const EditorialLooksScroll: React.FC = () => {
 
   const handleMouseEnter = () => {
     isHoveredRef.current = true;
-    setIsHovered(true);
   };
 
   const handleMouseLeave = () => {
     isHoveredRef.current = false;
-    setIsHovered(false);
   };
 
   const tickerItems = [
@@ -148,18 +145,8 @@ export const EditorialLooksScroll: React.FC = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-8 mb-8 sm:mb-10">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 mb-2">
-              <span className="w-2 h-2 rounded-full bg-[#171717] animate-pulse" />
-              <span className="text-xs uppercase tracking-[0.3em] text-[#706B64] font-medium">
-                SEASONAL EDITORIAL REEL // 2026
-              </span>
-              <span className="ml-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-[#171717] text-[#B9AA96] text-[10px] uppercase font-mono tracking-widest border border-[#B9AA96]/60 shadow-lg rounded-full">
-                <Sparkles className="w-2.5 h-2.5 text-[#B9AA96] animate-spin" />
-                <span>{isHovered ? '3D FOCUS GLIDE' : 'PERPETUAL 3D MOTION'}</span>
-              </span>
-            </div>
             <h2 className="font-serif text-3xl sm:text-4xl lg:text-5xl text-[#171717] font-normal tracking-tight">
-              Curated Silhouette Looks
+              Signature Form Studies
             </h2>
           </div>
 
