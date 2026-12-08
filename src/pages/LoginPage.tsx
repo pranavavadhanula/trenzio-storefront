@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
-import { Eye, EyeOff, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
 import { LuxurySnowfall } from '../components/LuxurySnowfall';
 import { AuthEditorialPanel } from '../components/auth/AuthEditorialPanel';
 import { authApi, ApiError } from '../services/authClient';
@@ -20,30 +20,70 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
   const [isSignUp, setIsSignUp] = useState(isInitialSignUp);
 
   // Form Fields
+  const initialEmail = (location.state as { email?: string } | null)?.email || '';
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [identifier, setIdentifier] = useState('');
+  const [identifier, setIdentifier] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [success, setSuccess] = useState(false);
 
   const GOOGLE_CLIENT_ID = '491926857800-qum2kh5u71v903plsge7oej2btaevsvr.apps.googleusercontent.com';
 
+  const clearErrorState = () => {
+    setError('');
+    setErrorCode('');
+    setErrorStatus(null);
+  };
+
+  const applyAuthError = (err: unknown, fallback: string) => {
+    if (err instanceof ApiError) {
+      setErrorCode(err.code || '');
+      setErrorStatus(err.status);
+      if (err.status >= 500) {
+        console.error('[LoginPage] Authentication service unavailable:', err.message);
+        setError(
+          'Our member vault is currently undergoing scheduled maintenance. Please try again shortly, or contact concierge at trevorishopping@gmail.com.'
+        );
+      } else {
+        setError(err.message);
+      }
+      return;
+    }
+    setErrorCode('');
+    setErrorStatus(null);
+    setError(fallback);
+  };
+
+  const switchAuthMode = (targetSignUp: boolean) => {
+    clearErrorState();
+    setIsSignUp(targetSignUp);
+    navigate(targetSignUp ? '/signup' : '/login', {
+      state: identifier ? { email: identifier } : undefined,
+    });
+  };
+
   // Synchronize mode if URL changes
   useEffect(() => {
+    const stateEmail = (location.state as { email?: string } | null)?.email;
+    if (stateEmail && !identifier) {
+      setIdentifier(stateEmail);
+    }
     if (location.pathname === '/signup') {
       setIsSignUp(true);
-      setError('');
+      clearErrorState();
     } else if (location.pathname === '/login') {
       setIsSignUp(false);
-      setError('');
+      clearErrorState();
     }
-  }, [location.pathname]);
+  }, [location.pathname, location.state]);
 
   // Process access_token if returning from Google OAuth redirect
   useEffect(() => {
@@ -66,18 +106,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
               points: gUser.points,
               joinedDate: gUser.joinedDate,
               authProvider: 'google',
+              hasPassword: gUser.hasPassword,
             });
             window.history.replaceState(null, '', window.location.pathname);
             setIsLoading(false);
             setSuccess(true);
             setTimeout(() => {
-              navigate('/account');
+              navigate('/#wardrobe');
             }, 400);
           })
           .catch((err) => {
             console.error('Google sign-in failed:', err);
             setIsLoading(false);
-            setError(err instanceof ApiError ? err.message : 'Could not verify Google authentication. Please try again.');
+            applyAuthError(err, 'Could not verify Google authentication. Please try again.');
           });
       }
     }
@@ -93,7 +134,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
 
   const handleGoogleLogin = () => {
     setIsLoading(true);
-    setError('');
+    clearErrorState();
 
     if (typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2) {
       try {
@@ -116,15 +157,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                   points: gUser.points,
                   joinedDate: gUser.joinedDate,
                   authProvider: 'google',
+                  hasPassword: gUser.hasPassword,
                 });
                 setIsLoading(false);
                 setSuccess(true);
                 setTimeout(() => {
-                  navigate('/account');
+                  navigate('/#wardrobe');
                 }, 400);
               } catch (err) {
                 setIsLoading(false);
-                setError(err instanceof ApiError ? err.message : 'Could not read user profile from Google. Please try again.');
+                applyAuthError(err, 'Could not read user profile from Google. Please try again.');
               }
             } else {
               setIsLoading(false);
@@ -148,10 +190,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     }
   };
 
-  // Sign Up Submission Handler
-  const handleSignUpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
+  const submitRegistration = async (googleAccessToken?: string) => {
+    clearErrorState();
 
     const cleanName = fullName.trim();
     const cleanEmail = identifier.trim().toLowerCase();
@@ -160,7 +200,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     const cleanPassword = password;
 
     if (!cleanName || cleanName.length < 2) {
-      setError('Please provide your full legal name.');
+      setError('Please provide your full name.');
       return;
     }
     if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
@@ -192,6 +232,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
         email: cleanEmail,
         phone: cleanPhone,
         password: cleanPassword,
+        ...(googleAccessToken ? { googleAccessToken } : {}),
       });
 
       login({
@@ -203,35 +244,71 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
         creditsINR: newUser.creditsINR,
         points: newUser.points,
         joinedDate: newUser.joinedDate,
-        authProvider: 'email',
+        picture: newUser.picture,
+        authProvider: newUser.authProvider || 'email',
+        hasPassword: newUser.hasPassword ?? true,
       });
 
       setIsLoading(false);
       setSuccess(true);
       setTimeout(() => {
-        navigate('/account');
+        navigate('/#wardrobe');
       }, 500);
     } catch (err) {
       setIsLoading(false);
-      setError(err instanceof ApiError ? err.message : 'Registration failed. Please check your details.');
+      applyAuthError(err, 'Registration could not be completed. Please review your details and try again.');
     }
+  };
+
+  // Sign Up Submission Handler
+  const handleSignUpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitRegistration();
+  };
+
+  // Verify Google ownership once to let Google-only users set a password during Sign Up
+  const handleGoogleVerifyAndRegister = () => {
+    if (typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2) {
+      try {
+        setIsLoading(true);
+        const client = (window as any).google.accounts.oauth2.initTokenClient({
+          client_id: GOOGLE_CLIENT_ID,
+          scope: 'email profile openid',
+          hint: identifier.trim().toLowerCase() || undefined,
+          callback: async (tokenResponse: any) => {
+            if (tokenResponse && tokenResponse.access_token) {
+              await submitRegistration(tokenResponse.access_token);
+            } else {
+              setIsLoading(false);
+              setError('Google verification was cancelled.');
+            }
+          },
+        });
+        client.requestAccessToken();
+        return;
+      } catch (err) {
+        console.warn('GIS verification failed, falling back to redirect:', err);
+      }
+    }
+
+    redirectToGoogleOAuth();
   };
 
   // Login Submission Handler - STRICT AUTHENTICATION
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    clearErrorState();
 
     const cleanInput = identifier.trim().toLowerCase();
     // Never trim passwords: what the customer types is what gets hashed.
     const cleanPassword = password;
 
     if (!cleanInput) {
-      setError('Please provide your registered email address.');
+      setError('Please enter your email address.');
       return;
     }
     if (!cleanPassword) {
-      setError('Please enter your account password.');
+      setError('Please enter your password to continue.');
       return;
     }
 
@@ -249,22 +326,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
         creditsINR: authUser.creditsINR,
         points: authUser.points,
         joinedDate: authUser.joinedDate,
+        picture: authUser.picture,
         authProvider: authUser.authProvider,
+        hasPassword: authUser.hasPassword,
       });
 
       setIsLoading(false);
       setSuccess(true);
       setTimeout(() => {
-        navigate('/account');
+        navigate('/#wardrobe');
       }, 400);
     } catch (err) {
       setIsLoading(false);
-      setError(err instanceof ApiError ? err.message : 'Authentication system error. Please retry.');
+      applyAuthError(err, 'Unable to reach our authentication service right now. Please try again shortly.');
     }
   };
 
   const handleForgotPassword = () => {
-    setError('');
+    clearErrorState();
     const cleanInput = identifier.trim().toLowerCase();
     if (!cleanInput) {
       setError('Please enter your registered email address in the field above.');
@@ -323,12 +402,51 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
               </div>
             )}
 
-            {error && (
-              <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg animate-fade-in-subtle flex items-start gap-2.5">
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                <span>{error}</span>
+            {error && errorCode === 'GOOGLE_VERIFY_TO_SET_PASSWORD' ? (
+              <div
+                role="status"
+                className="mb-4 p-3.5 bg-[#F7F5F0] border border-[#D4CEC3] text-[#171717] text-xs rounded-lg animate-fade-in-subtle space-y-2.5"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#706B64]" />
+                  <div className="space-y-1">
+                    <p className="font-semibold text-[#171717]">Complete Password Setup</p>
+                    <p className="text-[#5E5A54] leading-relaxed">{error}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGoogleVerifyAndRegister}
+                  disabled={isLoading}
+                  className="w-full py-2 px-3 bg-[#171717] hover:bg-neutral-800 text-white rounded-md text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <span>Verify with Google &amp; Set Password</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-            )}
+            ) : error ? (
+              <div
+                role="alert"
+                className="mb-4 p-3.5 bg-[#FAF6F5] border border-[#E2C8C5] text-[#6B2B25] text-xs rounded-lg animate-fade-in-subtle flex items-start gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#8E3B32]" />
+                <div className="space-y-1.5 flex-1 leading-relaxed">
+                  <p>{error}</p>
+                  {!isSignUp && errorStatus === 401 && (
+                    <div className="pt-1.5 border-t border-[#E2C8C5]/70 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#5C4E4B]">
+                      <span>Haven&apos;t set an email password yet?</span>
+                      <button
+                        type="button"
+                        onClick={() => switchAuthMode(true)}
+                        className="font-semibold text-[#171717] underline hover:text-neutral-600 transition-colors cursor-pointer"
+                      >
+                        Create Account &rarr;
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
 
             {success ? (
               <div className="py-10 text-center animate-fade-in-subtle">
@@ -516,11 +634,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                   Already have an account?{' '}
                   <button
                     type="button"
-                    onClick={() => {
-                      setError('');
-                      setIsSignUp(false);
-                      navigate('/login');
-                    }}
+                    onClick={() => switchAuthMode(false)}
                     className="font-semibold text-black underline hover:text-neutral-700 transition-colors cursor-pointer"
                   >
                     Log In
@@ -528,14 +642,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                 </>
               ) : (
                 <>
-                  Doesn't have an account?{' '}
+                  Don&apos;t have an account?{' '}
                   <button
                     type="button"
-                    onClick={() => {
-                      setError('');
-                      setIsSignUp(true);
-                      navigate('/signup');
-                    }}
+                    onClick={() => switchAuthMode(true)}
                     className="font-semibold text-black underline hover:text-neutral-700 transition-colors cursor-pointer"
                   >
                     Sign Up

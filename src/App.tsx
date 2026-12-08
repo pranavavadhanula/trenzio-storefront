@@ -34,12 +34,21 @@ const AdminDashboardPage = React.lazy(() =>
   import('./pages/AdminDashboardPage').then((module) => ({ default: module.AdminDashboardPage }))
 );
 
-// Automatically scrolls to top whenever a new link/page is navigated to
+// Automatically scrolls to top on navigation, or to an anchored section (e.g. #wardrobe)
 function ScrollToTop() {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   useEffect(() => {
+    if (hash) {
+      const id = decodeURIComponent(hash.replace('#', ''));
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById(id);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        else window.scrollTo(0, 0);
+      }, 80);
+      return () => window.clearTimeout(timer);
+    }
     window.scrollTo(0, 0);
-  }, [pathname]);
+  }, [pathname, hash]);
   return null;
 }
 
@@ -71,9 +80,10 @@ function MainStorefront() {
               points: profile.points,
               joinedDate: profile.joinedDate,
               authProvider: 'google',
+              hasPassword: profile.hasPassword,
             });
             window.history.replaceState(null, '', window.location.pathname);
-            navigate('/account');
+            navigate('/#wardrobe');
           })
           .catch((err) => {
             console.error('Google token callback failed:', err);

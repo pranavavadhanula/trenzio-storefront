@@ -161,6 +161,23 @@ export async function ensureSchema() {
 
         await client.query('CREATE INDEX IF NOT EXISTS backups_created_idx ON backups(created_at DESC)');
 
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS password_reset_otps (
+            id text PRIMARY KEY,
+            user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            email text NOT NULL,
+            otp_hash text NOT NULL,
+            expires_at timestamptz NOT NULL,
+            attempts integer NOT NULL DEFAULT 0,
+            used_at timestamptz,
+            created_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        await client.query('CREATE INDEX IF NOT EXISTS password_reset_otps_email_idx ON password_reset_otps(lower(email))');
+        await client.query('CREATE INDEX IF NOT EXISTS password_reset_otps_user_idx ON password_reset_otps(user_id, created_at DESC)');
+        await client.query('CREATE INDEX IF NOT EXISTS password_reset_otps_expires_idx ON password_reset_otps(expires_at)');
+
         await client.query('COMMIT');
       } catch (err) {
         try {

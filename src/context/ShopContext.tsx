@@ -75,6 +75,7 @@ export interface UserProfile {
   joinedDate: string;
   picture?: string;
   authProvider?: 'google' | 'apple' | 'facebook' | 'email' | 'phone';
+  hasPassword?: boolean;
   role?: 'customer' | 'admin';
 }
 
@@ -90,6 +91,7 @@ function toProfile(user: AuthUser): UserProfile {
     joinedDate: user.joinedDate,
     picture: user.picture,
     authProvider: user.authProvider,
+    hasPassword: user.hasPassword,
     role: user.role,
   };
 }
@@ -139,6 +141,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       joinedDate: data.joinedDate || '',
       picture: data.picture,
       authProvider: data.authProvider || 'email',
+      hasPassword: data.hasPassword,
       role: data.role || 'customer',
     };
     setUser(newUser);

@@ -10,8 +10,15 @@ import { Lookbook3DCard } from '../components/Lookbook3DCard';
 import { useShop } from '../context/ShopContext';
 import { Product } from '../types';
 
+// The 3D wardrobe (Three.js / R3F) is code-split so the homepage stays fast.
+const WardrobeExperience = React.lazy(() =>
+  import('../components/wardrobe/WardrobeExperience').then((module) => ({
+    default: module.WardrobeExperience,
+  }))
+);
+
 export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
-  const { products, formatPrice, addToCart } = useShop();
+  const { products, isLoadingProducts, formatPrice, addToCart } = useShop();
 
   // Scroll to lookbook if requested or if hash matches
   useEffect(() => {
@@ -207,6 +214,22 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
       {/* 2. LARGE EDITORIAL HERO BANNER */}
       {/* ------------------------------------------------------------- */}
       <HeroEditorialBanner />
+
+      {/* ------------------------------------------------------------- */}
+      {/* 2.1 INTERACTIVE 3D WARDROBE (HOMEPAGE EXPERIENCE) */}
+      {/* ------------------------------------------------------------- */}
+      <section
+        id="wardrobe"
+        className="scroll-mt-24 pt-8 sm:pt-12 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"
+      >
+        <React.Suspense
+          fallback={
+            <div className="h-[430px] w-full animate-pulse border border-[#d8cdbb] bg-[#efe8dc] sm:h-[540px] lg:h-[600px]" />
+          }
+        >
+          <WardrobeExperience products={products} isLoading={isLoadingProducts} />
+        </React.Suspense>
+      </section>
 
       {/* ------------------------------------------------------------- */}
       {/* 2.2 TREVORI PRIVILEGE VOUCHER TICKET (EXCLUSIVE OFFER WITH GLOW) */}

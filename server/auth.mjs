@@ -21,10 +21,11 @@ const SCRYPT_KEYLEN = 64;
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
 
 export class AuthError extends Error {
-  constructor(message, status = 400) {
+  constructor(message, status = 400, code) {
     super(message);
     this.name = 'AuthError';
     this.status = status;
+    if (code) this.code = code;
   }
 }
 
@@ -83,6 +84,36 @@ export async function verifyPassword(password, storedHash) {
 
 function hashSessionToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Generates a cryptographically uniform numeric OTP (default 6 digits).
+ */
+export function generateNumericOtp(digits = 6) {
+  const min = 10 ** (digits - 1);
+  const max = 10 ** digits;
+  return String(crypto.randomInt(min, max));
+}
+
+/**
+ * Hashes a short-lived OTP using a random per-OTP salt + SHA-256.
+ */
+export function hashOtp(otp) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${String(otp).trim()}`).digest('hex');
+  return `${salt}:${digest}`;
+}
+
+export function verifyOtpHash(otp, storedHash) {
+  if (!otp || !storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+
+  const actual = crypto.createHash('sha256').update(`${salt}:${String(otp).trim()}`).digest();
+  const expected = Buffer.from(expectedHex, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 export function parseCookies(cookieHeader) {
@@ -163,7 +194,8 @@ export async function getSession(req) {
   const { rows } = await query(
     `SELECT s.id AS session_id, s.role, s.email AS session_email, s.expires_at,
             u.id AS user_id, u.name, u.email, u.phone, u.tier, u.credits_inr, u.points,
-            u.picture, u.auth_provider, u.joined_label, u.created_at
+            u.picture, u.auth_provider, u.joined_label, u.created_at,
+            (u.password_hash IS NOT NULL) AS has_password
      FROM sessions s
      LEFT JOIN users u ON u.id = s.user_id
      WHERE s.id = $1 AND s.expires_at > now()`,
@@ -183,6 +215,11 @@ export async function deleteOtherUserSessions(userId, keepSessionId) {
   await query('DELETE FROM sessions WHERE user_id = $1 AND id <> $2', [userId, keepSessionId || '']);
 }
 
+export async function deleteAllUserSessions(userId) {
+  if (!userId) return;
+  await query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+}
+
 export async function deleteExpiredSessions() {
   await query('DELETE FROM sessions WHERE expires_at < now()');
 }
@@ -200,6 +237,7 @@ export function publicUserFromRow(row) {
     joinedDate: row.joined_label || '',
     picture: row.picture || undefined,
     authProvider: row.auth_provider || 'email',
+    hasPassword: Boolean(row.password_hash),
     role: 'customer',
   };
 }
@@ -218,6 +256,7 @@ export function sessionToProfile(session) {
       creditsINR: 0,
       joinedDate: '',
       authProvider: 'email',
+      hasPassword: true,
       role: 'admin',
     };
   }
@@ -233,6 +272,7 @@ export function sessionToProfile(session) {
     joinedDate: session.joined_label || '',
     picture: session.picture || undefined,
     authProvider: session.auth_provider || 'email',
+    hasPassword: Boolean(session.has_password),
     role: 'customer',
   };
 }

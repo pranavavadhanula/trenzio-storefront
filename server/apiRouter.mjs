@@ -6,7 +6,7 @@
  * single place means local development and production behave identically.
  */
 import crypto from 'node:crypto';
-import { DatabaseNotConfiguredError, ensureSchema, isDatabaseConfigured, query } from './db.mjs';
+import { DatabaseNotConfiguredError, ensureSchema, getPool, isDatabaseConfigured, query } from './db.mjs';
 import {
   AuthError,
   assertPasswordStrength,
@@ -17,8 +17,10 @@ import {
   deleteExpiredSessions,
   deleteOtherUserSessions,
   deleteSession,
+  generateNumericOtp,
   getClientIp,
   getSession,
+  hashOtp,
   hashPassword,
   isAdminConfigured,
   isAdminEmail,
@@ -30,8 +32,14 @@ import {
   requireCustomer,
   sessionToProfile,
   verifyAdminPassword,
+  verifyOtpHash,
   verifyPassword,
 } from './auth.mjs';
+import {
+  MailNotConfiguredError,
+  isMailerConfigured,
+  sendPasswordResetOtpEmail,
+} from './mailer.mjs';
 import { createRazorpayOrder, verifyRazorpayPaymentSignature } from './razorpay.mjs';
 import { computeOrderTotals, findCoupon } from './pricing.mjs';
 import { createBackup, exportStoreData, listBackups } from './backup.mjs';
@@ -173,6 +181,29 @@ function userAgent(req) {
 /* Auth handlers                                                       */
 /* ------------------------------------------------------------------ */
 
+async function verifyGoogleUserInfo(accessToken) {
+  const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!response.ok) {
+    throw new AuthError('Google sign-in could not be verified. Please try again.', 401);
+  }
+
+  const profile = await response.json().catch(() => null);
+  const email = normalizeEmail(profile?.email);
+
+  if (!email || !isValidEmail(email) || profile?.email_verified === false) {
+    throw new AuthError('Google did not return a verified email address.', 401);
+  }
+
+  return {
+    email,
+    name: cleanName(profile?.name || email.split('@')[0]).toUpperCase(),
+    picture: typeof profile?.picture === 'string' ? profile.picture.slice(0, 1000) : null,
+  };
+}
+
 async function handleRegister(req, res) {
   const ip = getClientIp(req);
   await rateLimit(`register:ip:${ip}`, 10, 60 * 60);
@@ -182,6 +213,7 @@ async function handleRegister(req, res) {
   const email = normalizeEmail(body.email);
   const phone = cleanText(body.phone, 40);
   const password = typeof body.password === 'string' ? body.password : '';
+  const googleAccessToken = cleanText(body.googleAccessToken, 4096);
 
   if (name.length < 2) throw new AuthError('Please enter your full name.');
   if (!isValidEmail(email)) throw new AuthError('Please provide a valid email address.');
@@ -190,9 +222,73 @@ async function handleRegister(req, res) {
   }
   assertPasswordStrength(password);
 
-  const existing = await query('SELECT id FROM users WHERE email = $1', [email]);
+  const existing = await query('SELECT * FROM users WHERE email = $1', [email]);
   if (existing.rows.length) {
-    throw new AuthError('An account with this email already exists. Please sign in.', 409);
+    const existingUser = existing.rows[0];
+    if (existingUser.password_hash) {
+      throw new AuthError(
+        'An Atelier account with this email is already registered. Please sign in to continue.',
+        409,
+        'ACCOUNT_EXISTS'
+      );
+    }
+
+    // Account exists from a prior Google sign-in without a password.
+    // Require either the active authenticated Google session or a fresh verified Google token.
+    const currentSession = await getSession(req).catch(() => null);
+    const isOwnedByActiveSession = Boolean(
+      currentSession &&
+      currentSession.role === 'customer' &&
+      currentSession.user_id === existingUser.id
+    );
+
+    let verifiedPicture = null;
+    let isOwnedByGoogleToken = false;
+
+    if (googleAccessToken) {
+      const profile = await verifyGoogleUserInfo(googleAccessToken);
+      if (profile.email !== email) {
+        throw new AuthError(
+          'The Google account you verified does not match the email address entered.',
+          403
+        );
+      }
+      verifiedPicture = profile.picture;
+      isOwnedByGoogleToken = true;
+    }
+
+    if (!isOwnedByActiveSession && !isOwnedByGoogleToken) {
+      throw new AuthError(
+        'This email is connected from a previous Google sign-in. Confirm with Google once below to set your password and finish creating your account.',
+        409,
+        'GOOGLE_VERIFY_TO_SET_PASSWORD'
+      );
+    }
+
+    const passwordHash = await hashPassword(password);
+    const { rows: updatedRows } = await query(
+      `UPDATE users
+       SET name = $2,
+           phone = COALESCE(NULLIF($3, ''), phone),
+           password_hash = $4,
+           picture = COALESCE($5, picture)
+       WHERE id = $1
+       RETURNING *`,
+      [existingUser.id, name, phone, passwordHash, verifiedPicture]
+    );
+
+    const updatedUser = updatedRows[0];
+    const session = await createSession({
+      userId: updatedUser.id,
+      role: 'customer',
+      email: updatedUser.email,
+      ip,
+      userAgent: userAgent(req),
+    });
+
+    appendCookie(res, buildSessionCookie(session.token, session.expiresAt, req));
+    sendJson(res, 201, { user: publicUserFromRow(updatedUser) });
+    return;
   }
 
   const passwordHash = await hashPassword(password);
@@ -209,7 +305,11 @@ async function handleRegister(req, res) {
     ));
   } catch (err) {
     if (err?.code === '23505') {
-      throw new AuthError('An account with this email already exists. Please sign in.', 409);
+      throw new AuthError(
+        'An Atelier account with this email is already registered. Please sign in to continue.',
+        409,
+        'ACCOUNT_EXISTS'
+      );
     }
     throw err;
   }
@@ -235,7 +335,7 @@ async function handleLogin(req, res) {
   const password = typeof body.password === 'string' ? body.password : '';
 
   if (!isValidEmail(email) || !password) {
-    throw new AuthError('Please enter your email and password.', 400);
+    throw new AuthError('Please enter both your email address and password.', 400);
   }
 
   await rateLimit(`login:email:${email}`, 10, 15 * 60);
@@ -252,7 +352,10 @@ async function handleLogin(req, res) {
   }
 
   if (!ok || !user) {
-    throw new AuthError('Invalid email or password.', 401);
+    throw new AuthError(
+      "We couldn't verify that email and password combination. Please double-check your details, or continue with Google below.",
+      401
+    );
   }
 
   await deleteExpiredSessions();
@@ -277,23 +380,7 @@ async function handleGoogleLogin(req, res) {
   const accessToken = cleanText(body.accessToken, 4096);
   if (!accessToken) throw new AuthError('Google access token is required.', 400);
 
-  const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-
-  if (!response.ok) {
-    throw new AuthError('Google sign-in could not be verified. Please try again.', 401);
-  }
-
-  const profile = await response.json().catch(() => null);
-  const email = normalizeEmail(profile?.email);
-
-  if (!email || !isValidEmail(email) || profile?.email_verified === false) {
-    throw new AuthError('Google did not return a verified email address.', 401);
-  }
-
-  const name = cleanName(profile?.name || email.split('@')[0]).toUpperCase();
-  const picture = typeof profile?.picture === 'string' ? profile.picture.slice(0, 1000) : null;
+  const { email, name, picture } = await verifyGoogleUserInfo(accessToken);
   const id = `usr_${crypto.randomUUID()}`;
 
   const { rows } = await query(
@@ -371,21 +458,240 @@ async function handlePasswordChange(req, res) {
   const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
   const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
 
-  if (!currentPassword) throw new AuthError('Enter your current password.');
   assertPasswordStrength(newPassword);
 
   const { rows } = await query('SELECT password_hash FROM users WHERE id = $1', [session.user_id]);
   const storedHash = rows[0]?.password_hash;
 
-  if (!storedHash || !(await verifyPassword(currentPassword, storedHash))) {
-    throw new AuthError('Your current password is incorrect.', 401);
+  // Accounts created via Google have no password yet; authenticated session holders can set one.
+  if (storedHash) {
+    if (!currentPassword) throw new AuthError('Enter your current password.');
+    if (!(await verifyPassword(currentPassword, storedHash))) {
+      throw new AuthError('Your current password is incorrect.', 401);
+    }
   }
 
   const passwordHash = await hashPassword(newPassword);
   await query('UPDATE users SET password_hash = $2 WHERE id = $1', [session.user_id, passwordHash]);
   await deleteOtherUserSessions(session.user_id, session.session_id);
 
-  sendJson(res, 200, { ok: true });
+  sendJson(res, 200, { ok: true, hasPassword: true });
+}
+
+const OTP_EXPIRY_MINUTES = 10;
+const OTP_RESEND_COOLDOWN_SECONDS = 45;
+const OTP_MAX_ATTEMPTS = 5;
+
+async function handleForgotPassword(req, res) {
+  const ip = getClientIp(req);
+  await rateLimit(`otp:ip:${ip}`, 10, 15 * 60);
+
+  const body = await readJsonBody(req);
+  const email = normalizeEmail(body.email || body.identifier);
+
+  if (!isValidEmail(email)) {
+    throw new AuthError('Please enter a valid email address.', 400, 'INVALID_EMAIL');
+  }
+
+  await rateLimit(`otp:email:${email}`, 5, 15 * 60);
+
+  // Strictly look up the registered member by email; unregistered emails never receive an OTP.
+  const { rows: userRows } = await query(
+    'SELECT id, name, email FROM users WHERE lower(email) = lower($1) LIMIT 1',
+    [email]
+  );
+  const registeredUser = userRows[0];
+
+  if (!registeredUser) {
+    throw new AuthError(
+      'No registered TREVORI account found for this email address. Verification OTPs can only be sent to registered email IDs.',
+      404,
+      'EMAIL_NOT_REGISTERED'
+    );
+  }
+
+  // Enforce cooldown between consecutive OTP dispatches for the same registered account.
+  const { rows: recentRows } = await query(
+    `SELECT created_at
+     FROM password_reset_otps
+     WHERE user_id = $1 AND used_at IS NULL AND expires_at > now()
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [registeredUser.id]
+  );
+  if (recentRows[0]?.created_at) {
+    const elapsedSec = Math.floor((Date.now() - new Date(recentRows[0].created_at).getTime()) / 1000);
+    if (elapsedSec < OTP_RESEND_COOLDOWN_SECONDS) {
+      const waitSec = OTP_RESEND_COOLDOWN_SECONDS - elapsedSec;
+      throw new AuthError(
+        `A verification OTP was just sent. Please wait ${waitSec}s before requesting a new code.`,
+        429,
+        'OTP_COOLDOWN'
+      );
+    }
+  }
+
+  if (!isMailerConfigured()) {
+    throw new MailNotConfiguredError();
+  }
+
+  const otp = generateNumericOtp(6);
+  const otpHash = hashOtp(otp);
+  const otpId = `otp_${crypto.randomUUID()}`;
+  const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
+
+  // Clean up expired rows and invalidate prior unused codes for this account.
+  await query('DELETE FROM password_reset_otps WHERE expires_at < now() - interval \'1 day\'');
+  await query(
+    'UPDATE password_reset_otps SET used_at = now() WHERE user_id = $1 AND used_at IS NULL',
+    [registeredUser.id]
+  );
+
+  await query(
+    `INSERT INTO password_reset_otps (id, user_id, email, otp_hash, expires_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [otpId, registeredUser.id, registeredUser.email, otpHash, expiresAt]
+  );
+
+  try {
+    // Recipient is strictly bound to registeredUser.email from PostgreSQL.
+    await sendPasswordResetOtpEmail({
+      toEmail: registeredUser.email,
+      recipientName: registeredUser.name,
+      otp,
+      expiresMinutes: OTP_EXPIRY_MINUTES,
+    });
+  } catch (err) {
+    // Remove un-delivered OTP so the customer does not get locked into a cooldown for a failed send.
+    await query('DELETE FROM password_reset_otps WHERE id = $1', [otpId]).catch(() => {});
+    throw err;
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    email: registeredUser.email,
+    expiresInMinutes: OTP_EXPIRY_MINUTES,
+    cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+    message: `A 6-digit verification OTP has been sent to ${registeredUser.email}.`,
+  });
+}
+
+async function handleResetPassword(req, res) {
+  const ip = getClientIp(req);
+  await rateLimit(`reset:ip:${ip}`, 15, 15 * 60);
+
+  const body = await readJsonBody(req);
+  const email = normalizeEmail(body.email || body.identifier);
+  const otp = cleanText(body.otp, 12).replace(/\s+/g, '');
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+  if (!isValidEmail(email)) {
+    throw new AuthError('Please enter a valid registered email address.', 400, 'INVALID_EMAIL');
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    throw new AuthError('Please enter the 6-digit numeric OTP sent to your email.', 400, 'OTP_FORMAT_INVALID');
+  }
+  assertPasswordStrength(newPassword);
+
+  await rateLimit(`reset:email:${email}`, 8, 15 * 60);
+
+  const { rows: userRows } = await query(
+    'SELECT id, email FROM users WHERE lower(email) = lower($1) LIMIT 1',
+    [email]
+  );
+  const registeredUser = userRows[0];
+
+  if (!registeredUser) {
+    throw new AuthError(
+      'No registered TREVORI account found for this email address.',
+      404,
+      'EMAIL_NOT_REGISTERED'
+    );
+  }
+
+  const { rows: otpRows } = await query(
+    `SELECT * FROM password_reset_otps
+     WHERE user_id = $1 AND used_at IS NULL
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [registeredUser.id]
+  );
+  const activeOtp = otpRows[0];
+
+  if (!activeOtp || new Date(activeOtp.expires_at).getTime() <= Date.now()) {
+    throw new AuthError(
+      'Your verification OTP is invalid or has expired. Please request a fresh OTP.',
+      400,
+      'OTP_EXPIRED'
+    );
+  }
+
+  if (Number(activeOtp.attempts) >= OTP_MAX_ATTEMPTS) {
+    await query('UPDATE password_reset_otps SET used_at = now() WHERE id = $1', [activeOtp.id]);
+    throw new AuthError(
+      'Too many incorrect OTP attempts. Please request a new OTP.',
+      429,
+      'OTP_LOCKED'
+    );
+  }
+
+  if (!verifyOtpHash(otp, activeOtp.otp_hash)) {
+    const nextAttempts = Number(activeOtp.attempts) + 1;
+    if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+      await query(
+        'UPDATE password_reset_otps SET attempts = $2, used_at = now() WHERE id = $1',
+        [activeOtp.id, nextAttempts]
+      );
+      throw new AuthError(
+        'Too many incorrect OTP attempts. This code has been locked—please request a new OTP.',
+        429,
+        'OTP_LOCKED'
+      );
+    }
+
+    await query('UPDATE password_reset_otps SET attempts = $2 WHERE id = $1', [
+      activeOtp.id,
+      nextAttempts,
+    ]);
+    const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+    throw new AuthError(
+      `Incorrect OTP. Please double-check the 6-digit code sent to your email (${remaining} attempt${
+        remaining === 1 ? '' : 's'
+      } remaining).`,
+      400,
+      'OTP_INVALID'
+    );
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE users SET password_hash = $2 WHERE id = $1', [
+      registeredUser.id,
+      passwordHash,
+    ]);
+    await client.query('UPDATE password_reset_otps SET used_at = now() WHERE id = $1', [
+      activeOtp.id,
+    ]);
+    await client.query('DELETE FROM sessions WHERE user_id = $1', [registeredUser.id]);
+    await client.query('COMMIT');
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* ignore rollback failure */
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    email: registeredUser.email,
+    message: 'Your password has been reset successfully. You can now log in with your new password.',
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -881,6 +1187,8 @@ export async function handleApiRequest(req, res) {
     if (path === '/api/auth/me' && method === 'GET') return await route(handleMe);
     if (path === '/api/auth/profile' && method === 'PATCH') return await route(handleProfileUpdate);
     if (path === '/api/auth/password' && method === 'POST') return await route(handlePasswordChange);
+    if (path === '/api/auth/forgot-password' && method === 'POST') return await route(handleForgotPassword);
+    if (path === '/api/auth/reset-password' && method === 'POST') return await route(handleResetPassword);
 
     // ---- Orders / payments ----
     if (path === '/api/orders' && method === 'GET') return await route(handleListMyOrders);
@@ -924,14 +1232,18 @@ export async function handleApiRequest(req, res) {
     const isKnown =
       err instanceof AuthError ||
       err instanceof DatabaseNotConfiguredError ||
+      err instanceof MailNotConfiguredError ||
       err?.name === 'AuthError' ||
       err?.name === 'DatabaseNotConfiguredError' ||
+      err?.name === 'MailNotConfiguredError' ||
+      err?.name === 'MailDeliveryError' ||
       err?.name === 'RazorpayConfigError' ||
       err?.name === 'RazorpayRequestError';
 
     if (isKnown) {
       sendJson(res, status >= 400 && status < 600 ? status : 400, {
         error: err.message || 'Request failed.',
+        ...(err.code ? { code: err.code } : {}),
       });
       return true;
     }

@@ -17,6 +17,7 @@ export interface AuthUser {
   joinedDate: string;
   picture?: string;
   authProvider: 'email' | 'google' | 'phone';
+  hasPassword?: boolean;
   role: 'customer' | 'admin';
 }
 
@@ -89,11 +90,13 @@ export interface BackupSummary {
 
 export class ApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -112,7 +115,12 @@ async function request<T>(
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new ApiError((data as { error?: string })?.error || 'Request failed. Please try again.', response.status);
+    const errBody = data as { error?: string; code?: string };
+    throw new ApiError(
+      errBody?.error || 'Request failed. Please try again.',
+      response.status,
+      errBody?.code
+    );
   }
 
   return data as T;
@@ -131,6 +139,7 @@ export const authApi = {
     email: string;
     phone: string;
     password: string;
+    googleAccessToken?: string;
   }): Promise<AuthUser> {
     const data = await request<{ user: AuthUser }>('/api/auth/register', {
       method: 'POST',
@@ -167,10 +176,34 @@ export const authApi = {
     return data.user;
   },
 
-  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    await request('/api/auth/password', {
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ hasPassword?: boolean }> {
+    return request<{ ok: boolean; hasPassword?: boolean }>('/api/auth/password', {
       method: 'POST',
       body: { currentPassword, newPassword },
+    });
+  },
+
+  async requestPasswordResetOtp(email: string): Promise<{
+    ok: boolean;
+    email: string;
+    expiresInMinutes: number;
+    cooldownSeconds: number;
+    message: string;
+  }> {
+    return request('/api/auth/forgot-password', {
+      method: 'POST',
+      body: { email },
+    });
+  },
+
+  async resetPasswordWithOtp(input: {
+    email: string;
+    otp: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; email: string; message: string }> {
+    return request('/api/auth/reset-password', {
+      method: 'POST',
+      body: input,
     });
   },
 

@@ -46,6 +46,7 @@ export const DashboardPage: React.FC = () => {
   const {
     user,
     isLoggedIn,
+    login,
     logout,
     updateProfile,
     wishlist,
@@ -145,6 +146,7 @@ export const DashboardPage: React.FC = () => {
     confirmPassword: '',
   });
   const [securitySaved, setSecuritySaved] = useState(false);
+  const [securityError, setSecurityError] = useState('');
 
   // Wishlisted product objects
   const wishlistedProducts = products.filter((p) => wishlist.includes(p.id));
@@ -258,32 +260,39 @@ export const DashboardPage: React.FC = () => {
 
   const handleSaveSecurity = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSecurityError('');
     if (!passwordForm.newPassword) return;
 
     if (passwordForm.newPassword.length < 8) {
-      alert('New password must be at least 8 characters long.');
+      setSecurityError('New password must be at least 8 characters long.');
       return;
     }
     if (!/[A-Za-z]/.test(passwordForm.newPassword) || !/[0-9]/.test(passwordForm.newPassword)) {
-      alert('New password must include at least one letter and one number.');
+      setSecurityError('New password must include at least one letter and one number.');
       return;
     }
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      alert('New passwords do not match.');
+      setSecurityError('New passwords do not match.');
       return;
     }
-    if (!passwordForm.currentPassword) {
-      alert('Enter your current password to change it.');
+    if (user?.hasPassword !== false && !passwordForm.currentPassword) {
+      setSecurityError('Enter your current password to change it.');
       return;
     }
 
     try {
-      await authApi.changePassword(passwordForm.currentPassword, passwordForm.newPassword);
+      await authApi.changePassword(
+        user?.hasPassword === false ? '' : passwordForm.currentPassword,
+        passwordForm.newPassword
+      );
+      if (user) {
+        login({ ...user, hasPassword: true });
+      }
       setSecuritySaved(true);
       setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      setTimeout(() => setSecuritySaved(false), 2500);
+      setTimeout(() => setSecuritySaved(false), 3000);
     } catch (err: any) {
-      alert(err?.message || 'Could not update your password. Please try again.');
+      setSecurityError(err?.message || 'Could not update your password. Please try again.');
     }
   };
 
@@ -1189,46 +1198,56 @@ export const DashboardPage: React.FC = () => {
                 <div>
                   <h2 className="font-serif text-2xl text-[#171717] mb-1">Account Security</h2>
                   <p className="text-xs text-[#706B64] font-light">
-                    Change your password. Sessions are protected with HttpOnly cookies and server-side rate limiting.
+                    {user.hasPassword === false
+                      ? 'You signed in with Google. Set a password below so you can also sign in anytime with your email and password.'
+                      : 'Change your password. Sessions are protected with HttpOnly cookies and server-side rate limiting.'}
                   </p>
                 </div>
 
                 {securitySaved && (
                   <div className="p-3 bg-[#F4F1EA] border border-[#171717] text-xs text-[#171717] font-medium">
-                    ✓ Security settings updated successfully.
+                    ✓ Password saved. You can now sign in with your email and password anytime.
+                  </div>
+                )}
+
+                {securityError && (
+                  <div className="p-3 bg-[#FAF6F5] border border-[#E2C8C5] text-xs text-[#6B2B25] font-medium">
+                    {securityError}
                   </div>
                 )}
 
                 <form onSubmit={handleSaveSecurity} className="space-y-4">
-                  <div>
-                    <label className="text-[10px] uppercase tracking-wider text-[#706B64] block mb-1 font-medium">
-                      Current Password
-                    </label>
-                    <input
-                      type="password"
-                      value={passwordForm.currentPassword}
-                      onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })}
-                      placeholder="••••••••••••"
-                      className="w-full px-4 py-2 bg-[#F4F1EA] border border-[#DDD8CE] text-xs text-[#171717]"
-                    />
-                  </div>
+                  {user.hasPassword !== false && (
+                    <div>
+                      <label className="text-[10px] uppercase tracking-wider text-[#706B64] block mb-1 font-medium">
+                        Current Password
+                      </label>
+                      <input
+                        type="password"
+                        value={passwordForm.currentPassword}
+                        onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })}
+                        placeholder="••••••••••••"
+                        className="w-full px-4 py-2 bg-[#F4F1EA] border border-[#DDD8CE] text-xs text-[#171717]"
+                      />
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="text-[10px] uppercase tracking-wider text-[#706B64] block mb-1 font-medium">
-                        New Password
+                        {user.hasPassword === false ? 'Create Password' : 'New Password'}
                       </label>
                       <input
                         type="password"
                         value={passwordForm.newPassword}
                         onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })}
-                        placeholder="••••••••••••"
+                        placeholder="Min. 8 chars (letters + numbers)"
                         className="w-full px-4 py-2 bg-[#F4F1EA] border border-[#DDD8CE] text-xs text-[#171717]"
                       />
                     </div>
                     <div>
                       <label className="text-[10px] uppercase tracking-wider text-[#706B64] block mb-1 font-medium">
-                        Confirm New Password
+                        Confirm Password
                       </label>
                       <input
                         type="password"
@@ -1245,7 +1264,7 @@ export const DashboardPage: React.FC = () => {
                       type="submit"
                       className="px-6 py-2.5 bg-[#171717] text-white hover:bg-[#333333] text-xs uppercase tracking-[0.2em] font-medium transition-colors cursor-pointer"
                     >
-                      Update Security
+                      {user.hasPassword === false ? 'Save Password' : 'Update Security'}
                     </button>
                   </div>
                 </form>
