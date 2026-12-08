@@ -220,11 +220,11 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
       {/* ------------------------------------------------------------- */}
       <section
         id="wardrobe"
-        className="scroll-mt-24 pt-8 sm:pt-12 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"
+        className="scroll-mt-[var(--trevori-nav-h,0px)] w-full"
       >
         <React.Suspense
           fallback={
-            <div className="h-[430px] w-full animate-pulse border border-[#d8cdbb] bg-[#efe8dc] sm:h-[540px] lg:h-[600px]" />
+            <div className="h-[calc(100svh-var(--trevori-nav-h,0px))] min-h-[560px] w-full animate-pulse bg-[#efe8dc]" />
           }
         >
           <WardrobeExperience products={products} isLoading={isLoadingProducts} />

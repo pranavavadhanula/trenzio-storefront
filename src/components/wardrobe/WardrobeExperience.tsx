@@ -83,8 +83,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
   useEffect(() => {
     setCanRender3D(supportsWebGL());
 
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const updateMotion = () => setReducedMotion(motionQuery.matches);
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');    const updateMotion = () => setReducedMotion(motionQuery.matches);
     updateMotion();
     motionQuery.addEventListener?.('change', updateMotion);
 
@@ -101,6 +100,31 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
     return () => {
       motionQuery.removeEventListener?.('change', updateMotion);
       observer?.disconnect();
+    };
+  }, []);
+
+  // Keep the section exactly one viewport tall beneath the sticky navigation,
+  // whatever height the header currently is (it gains a search row on mobile).
+  useEffect(() => {
+    const header = document.querySelector('header');
+    const root = document.documentElement;
+    if (!header) return;
+
+    const sync = () => {
+      const h = Math.round(header.getBoundingClientRect().height);
+      if (h > 0) root.style.setProperty('--trevori-nav-h', `${h}px`);
+    };
+
+    sync();
+    const resizeObserver = new ResizeObserver(sync);
+    resizeObserver.observe(header);
+    window.addEventListener('resize', sync);
+    window.addEventListener('orientationchange', sync);
+
+    return () => {
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('orientationchange', sync);
     };
   }, []);
 
@@ -125,10 +149,11 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
   return (
     <section
       aria-label="Interactive 3D wardrobe"
-      className="relative overflow-hidden border border-[#d8cdbb] bg-[#efe8dc] shadow-[0_24px_70px_rgba(72,60,44,0.08)]"
+      className="relative h-[calc(100svh-var(--trevori-nav-h,0px))] min-h-[560px] w-full overflow-hidden bg-[#efe8dc]"
     >
-      {/* Editorial header */}
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#ddd2c0] bg-[#f8f4ec] px-4 py-4 sm:px-6 sm:py-5">
+      {/* Editorial header — overlaid on the scene so the wardrobe fills the screen */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-56 bg-gradient-to-b from-[#f7f2e8] via-[#f7f2e8]/85 to-transparent sm:h-64" />
+      <div className="absolute inset-x-0 top-0 z-40 flex flex-wrap items-end justify-between gap-3 px-4 pb-10 pt-4 sm:gap-4 sm:px-8 sm:pt-6">
         <div>
           <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.34em] text-[#9a876c]">
             Trevori Atelier &middot; Interactive 3D
@@ -167,9 +192,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
 
       <div
         ref={containerRef}
-        className={`relative w-full ${
-          show3D ? 'h-[430px] sm:h-[540px] lg:h-[600px]' : ''
-        }`}
+        className="relative h-full w-full"
       >
         {/* Loading shimmer while capability detection and chunk load finish */}
         {canRender3D === null && (
@@ -179,7 +202,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
         )}
 
         {canRender3D === false && (
-          <div className="absolute inset-x-0 top-0 z-10 bg-[#f8f4ec]/95 px-4 py-3 text-center text-[11px] text-[#7b7061]">
+          <div className="absolute inset-x-0 top-24 z-40 bg-[#f8f4ec]/95 px-4 py-3 text-center text-[11px] text-[#7b7061] sm:top-28">
             3D preview is not available on this device, so here is the collection as a grid.
           </div>
         )}
@@ -207,7 +230,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
         )}
 
         {!show3D && (
-          <div className={canRender3D === false ? 'pt-12' : ''}>
+          <div className="h-full overflow-y-auto pb-6 pt-24 sm:pt-28">
             <WardrobeGrid products={wardrobeProducts} />
           </div>
         )}

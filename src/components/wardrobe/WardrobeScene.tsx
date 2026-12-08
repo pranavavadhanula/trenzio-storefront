@@ -494,8 +494,8 @@ function CameraRig() {
     if (mode.current === nextMode) return;
     mode.current = nextMode;
     const perspective = camera as THREE.PerspectiveCamera;
-    perspective.position.set(0, narrow ? 2.05 : 1.98, narrow ? 8.4 : 7.0);
-    perspective.fov = narrow ? 44 : 40;
+    perspective.position.set(0, narrow ? 2.05 : 1.98, narrow ? 8.9 : 7.0);
+    perspective.fov = narrow ? 45 : 40;
     perspective.updateProjectionMatrix();
     perspective.lookAt(0, 1.58, 0);
   }, [camera, size.width, size.height]);
