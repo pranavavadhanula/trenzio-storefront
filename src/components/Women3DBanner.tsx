@@ -1,5 +1,4 @@
 import React, { useRef, useState, useCallback } from 'react';
-import { Sparkles, Eye } from 'lucide-react';
 
 interface Women3DBannerProps {
   onOpenModal?: () => void;
@@ -128,22 +127,7 @@ export const Women3DBanner: React.FC<Women3DBannerProps> = ({ onOpenModal }) => 
               className="absolute inset-0 p-5 sm:p-8 lg:p-10 flex flex-col justify-between z-30 pointer-events-none"
               style={{ transform: 'translateZ(35px)' }}
             >
-              {/* Top Row: Brand Badges & 3D Interactive Indicator */}
-              <div className="flex items-center justify-between pointer-events-auto">
-                <div className="flex items-center gap-2 bg-[#171717]/85 backdrop-blur-md px-3 py-1.5 rounded-full border border-white/20 text-white shadow-sm">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-[9px] sm:text-[10px] uppercase tracking-[0.22em] font-medium font-sans">
-                    Trevori Editorial Campaign // Vol. IV
-                  </span>
-                </div>
-
-                <div className="hidden sm:flex items-center gap-1.5 bg-white/90 backdrop-blur-md px-3 py-1 rounded-full text-[#171717] text-[10px] uppercase tracking-wider font-semibold border border-white/60 shadow-sm">
-                  <Sparkles className="w-3 h-3 text-[#B9AA96]" />
-                  <span>Interactive 3D Motion</span>
-                </div>
-              </div>
-
-              {/* Bottom Row: Stylized Headline & Actionable Pills */}
+              {/* Bottom Row: Stylized Headline */}
               <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pointer-events-auto">
                 
                 {/* Left: Atelier Concept Title */}
@@ -159,38 +143,8 @@ export const Women3DBanner: React.FC<Women3DBannerProps> = ({ onOpenModal }) => 
                   </p>
                 </div>
 
-                {/* Right: Trevori-Style Fandom / Lineup Graphic Lockup */}
-                <div
-                  className="flex flex-col items-start md:items-end gap-2.5"
-                  style={{ transform: 'translateZ(25px)' }}
-                >
-                  {/* Distinctive Graphic Pill Lockup */}
-                  <div className="bg-white/95 backdrop-blur-md border border-[#DDD8CE] px-4 py-2 sm:py-2.5 rounded-xl shadow-lg flex items-center gap-3">
-                    <div className="w-2 h-2 rounded-full bg-red-600 animate-ping" />
-                    <div>
-                      <div className="text-[10px] sm:text-xs font-serif font-semibold tracking-wider text-[#171717] uppercase">
-                        THE FEMME LINEUP
-                      </div>
-                      <div className="text-[9px] sm:text-[10px] text-[#706B64] tracking-normal font-light">
-                        Architectural Streetwear & Fluid Drapes
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
               </div>
 
-            </div>
-
-            {/* Bottom-right 4K Master resolution indicator */}
-            <div className="absolute bottom-3 right-3 bg-black/75 backdrop-blur-md text-white/80 text-[8px] sm:text-[9px] uppercase px-2 py-0.5 tracking-wider rounded border border-white/10 z-30 pointer-events-none">
-              3440 × 1920 UHD
-            </div>
-
-            {/* Bottom-left hint overlay on hover */}
-            <div className="absolute bottom-3 left-3 flex items-center gap-1.5 text-white/70 text-[9px] tracking-wider uppercase font-light z-30 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-              <Eye className="w-3 h-3 text-white" />
-              <span>Tilt to move in 3D • Click to view full resolution</span>
             </div>
 
           </div>
