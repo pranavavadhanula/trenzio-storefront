@@ -267,11 +267,6 @@ export const Navbar: React.FC = () => {
             New Arrivals
           </Link>
 
-          {/* Homepage 3D Wardrobe anchor */}
-          <Link to="/#wardrobe" className="hover:text-[#B9AA96] transition-colors py-1">
-            3D Wardrobe
-          </Link>
-
           {/* Men's Apparel Dropdown */}
           <div
             className="relative"
@@ -364,10 +359,6 @@ export const Navbar: React.FC = () => {
             <Link to="/collections" className="block py-2.5 text-[#171717] border-b border-[#DDD8CE]/80 flex items-center justify-between">
               <span>New Arrivals</span>
               <span className="text-[10px] text-[#B9AA96] font-mono">Vol. IV</span>
-            </Link>
-            <Link to="/#wardrobe" onClick={() => setMobileMenuOpen(false)} className="block py-2.5 text-[#171717] border-b border-[#DDD8CE]/80 flex items-center justify-between">
-              <span>3D Wardrobe</span>
-              <span className="text-[10px] text-[#706B64] font-normal lowercase tracking-normal">interactive</span>
             </Link>
             <Link to="/collections/men" className="block py-2.5 text-[#171717] border-b border-[#DDD8CE]/80 flex items-center justify-between">
               <span>Men's Apparel</span>
