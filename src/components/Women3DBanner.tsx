@@ -1,6 +1,5 @@
 import React, { useRef, useState, useCallback } from 'react';
-import { Link } from 'react-router-dom';
-import { Sparkles, ArrowRight, Eye } from 'lucide-react';
+import { Sparkles, Eye } from 'lucide-react';
 
 interface Women3DBannerProps {
   onOpenModal?: () => void;
@@ -176,32 +175,6 @@ export const Women3DBanner: React.FC<Women3DBannerProps> = ({ onOpenModal }) => 
                         Architectural Streetwear & Fluid Drapes
                       </div>
                     </div>
-                  </div>
-
-                  {/* Navigation Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      to="/collections/women-tees"
-                      onClick={(e) => e.stopPropagation()}
-                      className="px-3 py-1.5 bg-[#171717]/80 hover:bg-[#171717] backdrop-blur-md text-white text-[10px] uppercase tracking-wider font-medium border border-white/20 transition-all rounded-md"
-                    >
-                      Oversized Tees
-                    </Link>
-                    <Link
-                      to="/collections/women-sweatshirts"
-                      onClick={(e) => e.stopPropagation()}
-                      className="px-3 py-1.5 bg-[#171717]/80 hover:bg-[#171717] backdrop-blur-md text-white text-[10px] uppercase tracking-wider font-medium border border-white/20 transition-all rounded-md"
-                    >
-                      French Terry
-                    </Link>
-                    <Link
-                      to="/collections/women"
-                      onClick={(e) => e.stopPropagation()}
-                      className="px-3 py-1.5 bg-white text-black hover:bg-neutral-100 text-[10px] uppercase tracking-wider font-semibold transition-all rounded-md flex items-center gap-1 shadow-sm"
-                    >
-                      <span>Shop Collection</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </Link>
                   </div>
                 </div>
 
