@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
-import { Eye, EyeOff, CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
+import { Eye, EyeOff, CheckCircle2, AlertCircle, ArrowRight, KeyRound } from 'lucide-react';
 import { LuxurySnowfall } from '../components/LuxurySnowfall';
 import { AuthEditorialPanel } from '../components/auth/AuthEditorialPanel';
-import { authApi, ApiError } from '../services/authClient';
+import { authApi, ApiError, AuthUser } from '../services/authClient';
+import { publicEnv } from '../config/env';
 
 interface LoginPageProps {
   initialMode?: 'login' | 'signup';
@@ -15,9 +16,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
   const location = useLocation();
   const { login, logout, user, isLoggedIn } = useShop();
 
-  // Mode: login or signup
+  // Mode: login, signup, or forgot password
   const isInitialSignUp = initialMode === 'signup' || location.pathname === '/signup';
   const [isSignUp, setIsSignUp] = useState(isInitialSignUp);
+  const [isForgotPassword, setIsForgotPassword] = useState(false);
+  const [resetStep, setResetStep] = useState<'request' | 'verify'>('request');
+  const [resetOtp, setResetOtp] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetStatusNotice, setResetStatusNotice] = useState('');
 
   // Form Fields
   const initialEmail = (location.state as { email?: string } | null)?.email || '';
@@ -35,8 +42,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [success, setSuccess] = useState(false);
 
-  const GOOGLE_CLIENT_ID = '491926857800-qum2kh5u71v903plsge7oej2btaevsvr.apps.googleusercontent.com';
-
   const clearErrorState = () => {
     setError('');
     setErrorCode('');
@@ -47,10 +52,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     if (err instanceof ApiError) {
       setErrorCode(err.code || '');
       setErrorStatus(err.status);
-      if (err.status >= 500) {
+      if (err.code === 'MAIL_NOT_CONFIGURED') {
+        setError(
+          'Automated OTP email delivery is not enabled on this server yet. If you use Gmail, sign in directly with Google below or email trevorishopping@gmail.com for assistance.'
+        );
+      } else if (err.status >= 500) {
         console.error('[LoginPage] Authentication service unavailable:', err.message);
         setError(
-          'Our member vault is currently undergoing scheduled maintenance. Please try again shortly, or contact concierge at trevorishopping@gmail.com.'
+          'Authentication is temporarily unavailable right now. Please try again in a moment or reach us at trevorishopping@gmail.com.'
         );
       } else {
         setError(err.message);
@@ -62,8 +71,35 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     setError(fallback);
   };
 
+  const completeAuthSession = useCallback(
+    (authUser: AuthUser, fallbackProvider: 'email' | 'google' = 'email', delayMs = 400) => {
+      login({
+        id: authUser.id,
+        name: authUser.name,
+        email: authUser.email,
+        picture: authUser.picture,
+        phone: authUser.phone,
+        tier: authUser.tier,
+        creditsINR: authUser.creditsINR,
+        points: authUser.points,
+        joinedDate: authUser.joinedDate,
+        authProvider: authUser.authProvider || fallbackProvider,
+        hasPassword: authUser.hasPassword,
+      });
+      setIsLoading(false);
+      setSuccess(true);
+      setTimeout(() => {
+        navigate('/#wardrobe');
+      }, delayMs);
+    },
+    [login, navigate]
+  );
+
   const switchAuthMode = (targetSignUp: boolean) => {
     clearErrorState();
+    setIsForgotPassword(false);
+    setResetStep('request');
+    setResetStatusNotice('');
     setIsSignUp(targetSignUp);
     navigate(targetSignUp ? '/signup' : '/login', {
       state: identifier ? { email: identifier } : undefined,
@@ -78,43 +114,26 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     }
     if (location.pathname === '/signup') {
       setIsSignUp(true);
+      setIsForgotPassword(false);
       clearErrorState();
     } else if (location.pathname === '/login') {
       setIsSignUp(false);
+      setIsForgotPassword(false);
       clearErrorState();
     }
   }, [location.pathname, location.state]);
 
-  // Process access_token if returning from Google OAuth redirect
+  // Process access_token if returning directly to /login or /signup from Google OAuth redirect
   useEffect(() => {
     if (window.location.hash && window.location.hash.includes('access_token=')) {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
       const accessToken = hashParams.get('access_token');
       if (accessToken) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
         setIsLoading(true);
         authApi
           .google(accessToken)
-          .then((gUser) => {
-            login({
-              id: gUser.id,
-              name: gUser.name,
-              email: gUser.email,
-              picture: gUser.picture,
-              phone: gUser.phone,
-              tier: gUser.tier,
-              creditsINR: gUser.creditsINR,
-              points: gUser.points,
-              joinedDate: gUser.joinedDate,
-              authProvider: 'google',
-              hasPassword: gUser.hasPassword,
-            });
-            window.history.replaceState(null, '', window.location.pathname);
-            setIsLoading(false);
-            setSuccess(true);
-            setTimeout(() => {
-              navigate('/#wardrobe');
-            }, 400);
-          })
+          .then((gUser) => completeAuthSession(gUser, 'google', 400))
           .catch((err) => {
             console.error('Google sign-in failed:', err);
             setIsLoading(false);
@@ -122,11 +141,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
           });
       }
     }
-  }, [login, navigate]);
+  }, [completeAuthSession]);
 
   const redirectToGoogleOAuth = () => {
+    if (!publicEnv.googleClientId) {
+      setIsLoading(false);
+      setError('Google sign-in is not configured. Please use your email and password.');
+      return;
+    }
+
     const redirectUri = window.location.origin;
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${publicEnv.googleClientId}&redirect_uri=${encodeURIComponent(
       redirectUri
     )}&response_type=token&scope=email%20profile%20openid&prompt=select_account`;
     window.location.href = authUrl;
@@ -136,34 +161,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     setIsLoading(true);
     clearErrorState();
 
+    if (!publicEnv.googleClientId) {
+      setIsLoading(false);
+      setError('Google sign-in is not configured. Please use your email and password.');
+      return;
+    }
+
     if (typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2) {
       try {
         const client = (window as any).google.accounts.oauth2.initTokenClient({
-          client_id: GOOGLE_CLIENT_ID,
+          client_id: publicEnv.googleClientId,
           scope: 'email profile openid',
           callback: async (tokenResponse: any) => {
             if (tokenResponse && tokenResponse.access_token) {
               try {
                 const gUser = await authApi.google(tokenResponse.access_token);
-
-                login({
-                  id: gUser.id,
-                  name: gUser.name,
-                  email: gUser.email,
-                  picture: gUser.picture,
-                  phone: gUser.phone,
-                  tier: gUser.tier,
-                  creditsINR: gUser.creditsINR,
-                  points: gUser.points,
-                  joinedDate: gUser.joinedDate,
-                  authProvider: 'google',
-                  hasPassword: gUser.hasPassword,
-                });
-                setIsLoading(false);
-                setSuccess(true);
-                setTimeout(() => {
-                  navigate('/#wardrobe');
-                }, 400);
+                completeAuthSession(gUser, 'google', 400);
               } catch (err) {
                 setIsLoading(false);
                 applyAuthError(err, 'Could not read user profile from Google. Please try again.');
@@ -172,6 +185,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
               setIsLoading(false);
               setError('Google authentication was cancelled.');
             }
+          },
+          error_callback: () => {
+            setIsLoading(false);
+            setError('Google sign-in popup was closed or blocked. Please try again.');
           },
         });
         client.requestAccessToken();
@@ -235,25 +252,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
         ...(googleAccessToken ? { googleAccessToken } : {}),
       });
 
-      login({
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        phone: newUser.phone,
-        tier: newUser.tier,
-        creditsINR: newUser.creditsINR,
-        points: newUser.points,
-        joinedDate: newUser.joinedDate,
-        picture: newUser.picture,
-        authProvider: newUser.authProvider || 'email',
-        hasPassword: newUser.hasPassword ?? true,
-      });
-
-      setIsLoading(false);
-      setSuccess(true);
-      setTimeout(() => {
-        navigate('/#wardrobe');
-      }, 500);
+      completeAuthSession({ ...newUser, hasPassword: newUser.hasPassword ?? true }, 'email', 500);
     } catch (err) {
       setIsLoading(false);
       applyAuthError(err, 'Registration could not be completed. Please review your details and try again.');
@@ -268,11 +267,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
 
   // Verify Google ownership once to let Google-only users set a password during Sign Up
   const handleGoogleVerifyAndRegister = () => {
+    if (!publicEnv.googleClientId) {
+      setIsLoading(false);
+      setError('Google sign-in is not configured. Please use your email and password.');
+      return;
+    }
+
     if (typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2) {
       try {
         setIsLoading(true);
         const client = (window as any).google.accounts.oauth2.initTokenClient({
-          client_id: GOOGLE_CLIENT_ID,
+          client_id: publicEnv.googleClientId,
           scope: 'email profile openid',
           hint: identifier.trim().toLowerCase() || undefined,
           callback: async (tokenResponse: any) => {
@@ -282,6 +287,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
               setIsLoading(false);
               setError('Google verification was cancelled.');
             }
+          },
+          error_callback: () => {
+            setIsLoading(false);
+            setError('Google verification popup was closed or blocked. Please try again.');
           },
         });
         client.requestAccessToken();
@@ -316,44 +325,83 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
 
     try {
       const authUser = await authApi.login(cleanInput, cleanPassword);
-
-      login({
-        id: authUser.id,
-        name: authUser.name,
-        email: authUser.email,
-        phone: authUser.phone,
-        tier: authUser.tier,
-        creditsINR: authUser.creditsINR,
-        points: authUser.points,
-        joinedDate: authUser.joinedDate,
-        picture: authUser.picture,
-        authProvider: authUser.authProvider,
-        hasPassword: authUser.hasPassword,
-      });
-
-      setIsLoading(false);
-      setSuccess(true);
-      setTimeout(() => {
-        navigate('/#wardrobe');
-      }, 400);
+      completeAuthSession(authUser, 'email', 400);
     } catch (err) {
       setIsLoading(false);
       applyAuthError(err, 'Unable to reach our authentication service right now. Please try again shortly.');
     }
   };
 
-  const handleForgotPassword = () => {
+  const openForgotPasswordMode = () => {
     clearErrorState();
-    const cleanInput = identifier.trim().toLowerCase();
-    if (!cleanInput) {
-      setError('Please enter your registered email address in the field above.');
+    setResetStep('request');
+    setResetOtp('');
+    setResetNewPassword('');
+    setResetConfirmPassword('');
+    setResetStatusNotice('');
+    setIsSignUp(false);
+    setIsForgotPassword(true);
+  };
+
+  const handleRequestResetOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearErrorState();
+    setResetStatusNotice('');
+
+    const cleanEmail = identifier.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Please enter a valid registered email address.');
       return;
     }
 
-    // Never reveal whether an address is registered.
-    alert(
-      'If an account exists for this address, the Atelier concierge will send password reset instructions. For urgent help, contact trevorishopping@gmail.com.'
-    );
+    setIsLoading(true);
+    try {
+      const res = await authApi.requestPasswordResetOtp(cleanEmail);
+      setIsLoading(false);
+      setResetStatusNotice(res.message);
+      setResetStep('verify');
+    } catch (err) {
+      setIsLoading(false);
+      applyAuthError(err, 'Unable to send verification code right now. Please try again.');
+    }
+  };
+
+  const handleCompletePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearErrorState();
+
+    const cleanEmail = identifier.trim().toLowerCase();
+    const cleanOtp = resetOtp.replace(/\s+/g, '');
+
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    if (resetNewPassword.length < 8 || !/[A-Za-z]/.test(resetNewPassword) || !/[0-9]/.test(resetNewPassword)) {
+      setError('New password must be at least 8 characters with letters and numbers.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError('Passwords do not match. Please verify your new password.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await authApi.resetPasswordWithOtp({
+        email: cleanEmail,
+        otp: cleanOtp,
+        newPassword: resetNewPassword,
+      });
+      setIsLoading(false);
+      setIsForgotPassword(false);
+      setResetStep('request');
+      setPassword('');
+      setResetStatusNotice(res.message || 'Password updated cleanly. You can log in below.');
+    } catch (err) {
+      setIsLoading(false);
+      applyAuthError(err, 'Could not verify the code and reset your password. Please try again.');
+    }
   };
 
   return (
@@ -383,10 +431,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
           {/* Form Content */}
           <div className="w-full max-w-sm mx-auto">
             <h1 className="font-serif text-3xl sm:text-4xl font-normal text-black mb-1 sm:mb-2">
-              {isSignUp ? 'Create Account' : 'Login'}
+              {isForgotPassword ? 'Reset Password' : isSignUp ? 'Create Account' : 'Login'}
             </h1>
             <p className="text-xs text-neutral-400 font-light mb-4 sm:mb-6">
-              {isSignUp ? 'Join the Trevori Atelier & Noir Member Privileges.' : 'Welcome back to your Trevori Atelier vault.'}
+              {isForgotPassword
+                ? 'Verify your registered email to set a new vault password.'
+                : isSignUp
+                ? 'Join the Trevori Atelier & Noir Member Privileges.'
+                : 'Welcome back to your Trevori Atelier vault.'}
             </p>
 
             {isLoggedIn && (
@@ -399,6 +451,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                 >
                   Sign Out
                 </button>
+              </div>
+            )}
+
+            {resetStatusNotice && !error && (
+              <div className="mb-4 p-3.5 bg-[#F4F8F5] border border-[#C6DEC9] text-[#1E4D2B] text-xs rounded-lg animate-fade-in-subtle flex items-start gap-2.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#2E7D44]" />
+                <span className="leading-relaxed">{resetStatusNotice}</span>
               </div>
             )}
 
@@ -432,7 +491,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#8E3B32]" />
                 <div className="space-y-1.5 flex-1 leading-relaxed">
                   <p>{error}</p>
-                  {!isSignUp && errorStatus === 401 && (
+                  {((!isSignUp && errorStatus === 401) || errorCode === 'EMAIL_NOT_REGISTERED') && (
                     <div className="pt-1.5 border-t border-[#E2C8C5]/70 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#5C4E4B]">
                       <span>Haven&apos;t set an email password yet?</span>
                       <button
@@ -458,6 +517,99 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                   Preparing your personal concierge profile...
                 </p>
               </div>
+            ) : isForgotPassword ? (
+              /* ================= FORGOT PASSWORD OTP FLOW ================= */
+              <div className="space-y-3.5">
+                {resetStep === 'request' ? (
+                  <form onSubmit={handleRequestResetOtp} className="space-y-3.5">
+                    <div>
+                      <input
+                        type="email"
+                        required
+                        value={identifier}
+                        onChange={(e) => {
+                          setIdentifier(e.target.value);
+                          if (error) clearErrorState();
+                        }}
+                        placeholder="Registered Email Address"
+                        className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full py-3 bg-black hover:bg-neutral-800 text-white rounded-lg text-sm font-medium transition-colors duration-200 disabled:opacity-50 cursor-pointer shadow-sm flex items-center justify-center gap-2"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>{isLoading ? 'Sending OTP...' : 'Send 6-Digit Verification OTP'}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleCompletePasswordReset} className="space-y-3">
+                    <div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={resetOtp}
+                        onChange={(e) => {
+                          setResetOtp(e.target.value);
+                          if (error) clearErrorState();
+                        }}
+                        placeholder="6-Digit Email OTP"
+                        className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors font-mono tracking-widest"
+                      />
+                    </div>
+                    <div>
+                      <input
+                        type="password"
+                        required
+                        value={resetNewPassword}
+                        onChange={(e) => {
+                          setResetNewPassword(e.target.value);
+                          if (error) clearErrorState();
+                        }}
+                        placeholder="New Password (min. 8, letters + numbers)"
+                        className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
+                      />
+                    </div>
+                    <div>
+                      <input
+                        type="password"
+                        required
+                        value={resetConfirmPassword}
+                        onChange={(e) => {
+                          setResetConfirmPassword(e.target.value);
+                          if (error) clearErrorState();
+                        }}
+                        placeholder="Confirm New Password"
+                        className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full py-3 bg-black hover:bg-neutral-800 text-white rounded-lg text-sm font-medium transition-colors duration-200 disabled:opacity-50 cursor-pointer shadow-sm"
+                    >
+                      {isLoading ? 'Updating Password...' : 'Verify OTP & Update Password'}
+                    </button>
+                  </form>
+                )}
+
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearErrorState();
+                      setIsForgotPassword(false);
+                      setResetStatusNotice('');
+                    }}
+                    className="text-xs text-neutral-500 hover:text-black underline transition-colors cursor-pointer"
+                  >
+                    &larr; Back to Login
+                  </button>
+                </div>
+              </div>
             ) : isSignUp ? (
               /* ================= SIGN UP FORM ================= */
               <form onSubmit={handleSignUpSubmit} className="space-y-3">
@@ -467,7 +619,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     type="text"
                     required
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
+                    onChange={(e) => {
+                      setFullName(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Full Name (e.g. Pranav Avadhanula)"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
                   />
@@ -479,7 +634,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     type="tel"
                     required
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Mobile Number (+91)"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
                   />
@@ -491,7 +649,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     type="email"
                     required
                     value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
+                    onChange={(e) => {
+                      setIdentifier(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Email Address"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
                   />
@@ -503,7 +664,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Set Password (min. 8, letters + numbers)"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors pr-10"
                   />
@@ -522,7 +686,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     type={showConfirmPassword ? 'text' : 'password'}
                     required
                     value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Confirm Password"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors pr-10"
                   />
@@ -550,10 +717,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                 {/* Email Input */}
                 <div>
                   <input
-                    type="text"
+                    type="email"
                     required
                     value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
+                    onChange={(e) => {
+                      setIdentifier(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Email"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors"
                   />
@@ -565,7 +735,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) clearErrorState();
+                    }}
                     placeholder="Password"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors pr-10"
                   />
@@ -582,7 +755,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                 <div className="text-right">
                   <button
                     type="button"
-                    onClick={handleForgotPassword}
+                    onClick={openForgotPasswordMode}
                     className="text-xs text-neutral-500 hover:text-black transition-colors font-normal cursor-pointer"
                   >
                     Forgot Password?

@@ -3,8 +3,6 @@ import * as THREE from 'three';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import {
   ContactShadows,
-  Environment,
-  Lightformer,
   Line,
   OrbitControls,
   RoundedBox,
@@ -33,25 +31,45 @@ const FALLBACK_COLORS = [
 
 // The physical wardrobe is procedural, so its dimensions are known and can be
 // validated against the real geometry with a bounding-box measurement.
-// Doors pivot at ±1.68 and swing 1.75 rad, which takes them noticeably wider and
-// much further forward than the closed shell — the camera fit must allow for
-// that so nothing is clipped once the doors open.
+// Upper doors sit cleanly above the waist shelf divider (Y = 0.70), pivot at
+// ±1.68, Z = 0.78, and swing 1.75 rad so they clear the side walls and never
+// overlap or collide with the lower drawers.
 const DOOR_PIVOT_X = 1.68;
-const DOOR_WIDTH = 1.58;
-const DOOR_HEIGHT = 3.02;
-const DOOR_CENTER_Y = 1.69;
-const DOOR_CENTER_OFFSET = 0.8;
+const DOOR_PIVOT_Z = 0.78;
+const DOOR_WIDTH = 1.62;
+const DOOR_HEIGHT = 2.48;
+const DOOR_CENTER_Y = 1.95;
+const DOOR_CENTER_OFFSET = 0.83;
 const DOOR_OPEN_ANGLE = 1.75;
 const OPEN_DOOR_HALF_WIDTH =
   DOOR_PIVOT_X +
   Math.abs(Math.cos(DOOR_OPEN_ANGLE)) * (DOOR_CENTER_OFFSET + DOOR_WIDTH / 2 + 0.03) +
   0.06;
 const OPEN_DOOR_NEAR_Z =
-  0.75 +
+  DOOR_PIVOT_Z +
   Math.abs(Math.sin(DOOR_OPEN_ANGLE)) * (DOOR_CENTER_OFFSET + DOOR_WIDTH / 2 + 0.03) +
-  0.04;
+  0.05;
 const OPEN_DOOR_TOP_Y = DOOR_CENTER_Y + DOOR_HEIGHT / 2;
 const OPEN_DOOR_BOTTOM_Y = DOOR_CENTER_Y - DOOR_HEIGHT / 2;
+
+// Lower drawers sit side by side beneath the shelf divider in their own bay
+// (Y = 0.22..0.65), separated by a center mullion. Each drawer slides out along
+// +Z independently below the upper doors so doors and drawers never intersect.
+const DRAWER_X = 0.83;
+const DRAWER_WIDTH = 1.54;
+const DRAWER_HEIGHT = 0.39;
+const DRAWER_Y = 0.435;
+const DRAWER_FRONT_Z = 0.74;
+const DRAWER_TRAVEL = 0.58;
+const DRAWER_BOX_WIDTH = DRAWER_WIDTH - 0.1;
+const DRAWER_BOX_DEPTH = 0.9;
+const DRAWER_BOX_Z = DRAWER_FRONT_Z - 0.025 - DRAWER_BOX_DEPTH / 2;
+const OPEN_DRAWER_NEAR_Z = DRAWER_FRONT_Z + DRAWER_TRAVEL + 0.08;
+
+const INITIAL_SHOWCASE_AZIMUTH = 0.24; // ~14° subtle 3/4 view so 3D depth reads on load
+const AUTO_ROTATE_SPEED = 0.11; // rad/s (~6.3°/s smooth, calm turntable showcase)
+const AUTO_ROTATE_MAX_SWEEP = 0.58; // ±33° showcase arc keeps front doors & drawers clickable
+const INTERACTION_IDLE_RESUME_MS = 2800;
 
 // Each entry is a slab of the wardrobe at a given depth. Fitting every slab,
 // including the doors at their open position, keeps the whole object inside the
@@ -73,14 +91,20 @@ type WardrobeBounds = {
 const FALLBACK_BOUNDS: WardrobeBounds = {
   centerX: 0,
   centerZ: 0,
-  centerY: DOOR_CENTER_Y,
+  centerY: 1.68,
   planes: [
-    { z: 0.86, topY: 3.32, bottomY: 0, halfWidth: 1.81 },
+    { z: 0.9, topY: 3.32, bottomY: 0, halfWidth: 1.81 },
     {
       z: OPEN_DOOR_NEAR_Z,
       topY: OPEN_DOOR_TOP_Y,
       bottomY: OPEN_DOOR_BOTTOM_Y,
       halfWidth: OPEN_DOOR_HALF_WIDTH,
+    },
+    {
+      z: OPEN_DRAWER_NEAR_Z,
+      topY: DRAWER_Y + DRAWER_HEIGHT / 2,
+      bottomY: 0,
+      halfWidth: 1.81,
     },
   ],
 };
@@ -218,6 +242,8 @@ type ItemProps = {
   onSelect: (id: string) => void;
   onHover: (id: string | null) => void;
   setCursor: (cursor: string) => void;
+  onHoverInteractive: (hovering: boolean) => void;
+  onInteract: () => void;
 };
 
 function HangingGarment({
@@ -228,6 +254,8 @@ function HangingGarment({
   onSelect,
   onHover,
   setCursor,
+  onHoverInteractive,
+  onInteract,
 }: ItemProps & { position: [number, number, number] }) {
   const group = useRef<THREE.Group>(null);
   const [hovered, setHovered] = useState(false);
@@ -244,7 +272,8 @@ function HangingGarment({
 
   const activate = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
-    if (event.delta > 7) return;
+    if (event.delta > 8) return;
+    onInteract();
     onSelect(product.id);
   };
 
@@ -258,13 +287,16 @@ function HangingGarment({
           onClick={activate}
           onPointerOver={(event) => {
             event.stopPropagation();
+            if (event.pointerType === 'touch') return;
             setHovered(true);
             setCursor('pointer');
+            onHoverInteractive(true);
             onHover(product.id);
           }}
           onPointerOut={() => {
             setHovered(false);
             setCursor('');
+            onHoverInteractive(false);
             onHover(null);
           }}
         >
@@ -290,6 +322,8 @@ function FoldedGarment({
   onSelect,
   onHover,
   setCursor,
+  onHoverInteractive,
+  onInteract,
 }: ItemProps & { position: [number, number, number] }) {
   const color = safeColor(product, index);
   const [hovered, setHovered] = useState(false);
@@ -305,7 +339,8 @@ function FoldedGarment({
 
   const activate = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
-    if (event.delta > 7) return;
+    if (event.delta > 8) return;
+    onInteract();
     onSelect(product.id);
   };
 
@@ -335,13 +370,16 @@ function FoldedGarment({
         onClick={activate}
         onPointerOver={(event) => {
           event.stopPropagation();
+          if (event.pointerType === 'touch') return;
           setHovered(true);
           setCursor('pointer');
+          onHoverInteractive(true);
           onHover(product.id);
         }}
         onPointerOut={() => {
           setHovered(false);
           setCursor('');
+          onHoverInteractive(false);
           onHover(null);
         }}
       >
@@ -357,14 +395,16 @@ function Door({
   open,
   onToggle,
   setCursor,
+  onHoverInteractive,
 }: {
   side: -1 | 1;
   open: boolean;
   onToggle: () => void;
   setCursor: (cursor: string) => void;
+  onHoverInteractive: (hovering: boolean) => void;
 }) {
   const pivot = useRef<THREE.Group>(null);
-  const progress = useRef(0);
+  const progress = useRef(open ? 1 : 0);
   const [hovered, setHovered] = useState(false);
 
   useFrame((_, delta) => {
@@ -372,72 +412,221 @@ function Door({
     progress.current = THREE.MathUtils.damp(
       progress.current,
       target,
-      4.2,
+      4.4,
       Math.min(delta, 0.06)
     );
     if (pivot.current) {
-      pivot.current.rotation.y = side * progress.current * 1.75;
+      pivot.current.rotation.y = side * progress.current * DOOR_OPEN_ANGLE;
     }
   });
 
   const handleClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
-    if (event.delta > 7) return;
+    if (event.delta > 8) return;
     onToggle();
   };
 
-  return (
-    <group ref={pivot} position={[side * 1.68, 0, 0.75]}>
-      <RoundedBox
-        args={[DOOR_WIDTH, DOOR_HEIGHT, 0.07]}
-        radius={0.018}
-        smoothness={3}
-        position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0]}
-        castShadow
-        onClick={handleClick}
-        onPointerOver={(event) => {
-          event.stopPropagation();
-          setHovered(true);
-          setCursor('pointer');
-        }}
-        onPointerOut={() => {
-          setHovered(false);
-          setCursor('');
-        }}
-      >
-        <meshStandardMaterial
-          color={hovered ? '#f3ecdf' : CREAM}
-          roughness={0.52}
-          metalness={0.04}
-        />
-      </RoundedBox>
+  const handlePointerOver = (event: ThreeEvent<PointerEvent>) => {
+    event.stopPropagation();
+    if (event.pointerType === 'touch') return;
+    setHovered(true);
+    setCursor('pointer');
+    onHoverInteractive(true);
+  };
 
-      {/* Recessed panel and inner trim */}
-      <RoundedBox
-        args={[1.3, 2.52, 0.035]}
-        radius={0.012}
-        smoothness={3}
-        position={[side * -0.8, 1.72, 0.045]}
+  const handlePointerOut = (event: ThreeEvent<PointerEvent>) => {
+    event.stopPropagation();
+    setHovered(false);
+    setCursor('');
+    onHoverInteractive(false);
+  };
+
+  return (
+    <group ref={pivot} position={[side * DOOR_PIVOT_X, 0, DOOR_PIVOT_Z]}>
+      {/* Attach click/hover to the full upper door group so clicking any slab, trim, or handle toggles smoothly */}
+      <group
+        name={side === -1 ? 'upper-door-left' : 'upper-door-right'}
+        onClick={handleClick}
+        onPointerOver={handlePointerOver}
+        onPointerOut={handlePointerOut}
       >
-        <meshStandardMaterial color={CREAM_LIGHT} roughness={0.58} metalness={0.03} />
+        <RoundedBox
+          args={[DOOR_WIDTH, DOOR_HEIGHT, 0.07]}
+          radius={0.018}
+          smoothness={3}
+          position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0]}
+          castShadow
+        >
+          <meshStandardMaterial
+            color={hovered ? '#f3ecdf' : CREAM}
+            roughness={0.52}
+            metalness={0.04}
+          />
+        </RoundedBox>
+
+        {/* Recessed panel and inner trim centered to the upper door */}
+        <RoundedBox
+          args={[1.34, 2.02, 0.035]}
+          radius={0.012}
+          smoothness={3}
+          position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0.045]}
+        >
+          <meshStandardMaterial
+            color={hovered ? '#fbf6ec' : CREAM_LIGHT}
+            roughness={0.58}
+            metalness={0.03}
+          />
+        </RoundedBox>
+        <RoundedBox
+          args={[1.18, 1.86, 0.02]}
+          radius={0.008}
+          smoothness={2}
+          position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0.062]}
+        >
+          <meshStandardMaterial color={CREAM_DARK} roughness={0.66} metalness={0.02} />
+        </RoundedBox>
+
+        {/* Brass pull */}
+        <mesh position={[side * -1.5, 1.72, 0.11]}>
+          <cylinderGeometry args={[0.016, 0.016, 0.48, 10]} />
+          <meshStandardMaterial color={BRASS} metalness={0.92} roughness={0.24} />
+        </mesh>
+        {[1.48, 1.96].map((y) => (
+          <mesh key={y} position={[side * -1.5, y, 0.075]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.011, 0.011, 0.07, 8]} />
+            <meshStandardMaterial color={BRASS} metalness={0.92} roughness={0.24} />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+function Drawer({
+  name,
+  x,
+  open,
+  onToggle,
+  setCursor,
+  onHoverInteractive,
+}: {
+  name: string;
+  x: number;
+  open: boolean;
+  onToggle: () => void;
+  setCursor: (cursor: string) => void;
+  onHoverInteractive: (hovering: boolean) => void;
+}) {
+  const drawer = useRef<THREE.Group>(null);
+  const progress = useRef(open ? 1 : 0);
+  const [hovered, setHovered] = useState(false);
+
+  useFrame((_, delta) => {
+    progress.current = THREE.MathUtils.damp(
+      progress.current,
+      open ? 1 : 0,
+      5.2,
+      Math.min(delta, 0.06)
+    );
+    if (drawer.current) {
+      drawer.current.position.z = progress.current * DRAWER_TRAVEL;
+    }
+  });
+
+  const activate = (event: ThreeEvent<MouseEvent>) => {
+    event.stopPropagation();
+    if (event.delta > 8) return;
+    onToggle();
+  };
+
+  const onPointerOver = (event: ThreeEvent<PointerEvent>) => {
+    event.stopPropagation();
+    if (event.pointerType === 'touch') return;
+    setHovered(true);
+    setCursor('pointer');
+    onHoverInteractive(true);
+  };
+
+  const onPointerOut = (event: ThreeEvent<PointerEvent>) => {
+    event.stopPropagation();
+    setHovered(false);
+    setCursor('');
+    onHoverInteractive(false);
+  };
+
+  return (
+    <group
+      ref={drawer}
+      name={name}
+      position={[x, DRAWER_Y, 0]}
+      onClick={activate}
+      onPointerOver={onPointerOver}
+      onPointerOut={onPointerOut}
+    >
+      {/* Complete 5-sided drawer box (bottom, sides, back, interior linen bed) sliding strictly along +Z */}
+      <mesh position={[0, -0.145, DRAWER_BOX_Z]} castShadow>
+        <boxGeometry args={[DRAWER_BOX_WIDTH, 0.04, DRAWER_BOX_DEPTH]} />
+        <meshStandardMaterial color={CREAM_DARK} roughness={0.72} />
+      </mesh>
+      <mesh position={[0, -0.118, DRAWER_BOX_Z]}>
+        <boxGeometry args={[DRAWER_BOX_WIDTH - 0.1, 0.014, DRAWER_BOX_DEPTH - 0.08]} />
+        <meshStandardMaterial color="#dfd4c2" roughness={0.92} />
+      </mesh>
+      {/* Folded atelier accessory accent inside each drawer */}
+      <RoundedBox
+        args={[0.48, 0.055, 0.34]}
+        radius={0.012}
+        smoothness={2}
+        position={[-0.3, -0.082, DRAWER_BOX_Z + 0.05]}
+      >
+        <meshStandardMaterial color="#c8b7a1" roughness={0.88} />
       </RoundedBox>
       <RoundedBox
-        args={[1.14, 2.34, 0.02]}
+        args={[0.44, 0.048, 0.32]}
+        radius={0.012}
+        smoothness={2}
+        position={[0.3, -0.085, DRAWER_BOX_Z + 0.06]}
+      >
+        <meshStandardMaterial color="#8f8374" roughness={0.88} />
+      </RoundedBox>
+      {[-1, 1].map((side) => (
+        <mesh key={side} position={[side * (DRAWER_BOX_WIDTH / 2 - 0.02), -0.02, DRAWER_BOX_Z]} castShadow>
+          <boxGeometry args={[0.04, DRAWER_HEIGHT - 0.1, DRAWER_BOX_DEPTH]} />
+          <meshStandardMaterial color={CREAM} roughness={0.68} />
+        </mesh>
+      ))}
+      <mesh position={[0, -0.02, DRAWER_BOX_Z - DRAWER_BOX_DEPTH / 2 + 0.02]} castShadow>
+        <boxGeometry args={[DRAWER_BOX_WIDTH - 0.08, DRAWER_HEIGHT - 0.1, 0.04]} />
+        <meshStandardMaterial color={CREAM_DARK} roughness={0.7} />
+      </mesh>
+
+      {/* Drawer front panel + recessed accent */}
+      <RoundedBox
+        args={[DRAWER_WIDTH, DRAWER_HEIGHT, 0.05]}
+        radius={0.012}
+        smoothness={2}
+        position={[0, 0, DRAWER_FRONT_Z]}
+        castShadow
+      >
+        <meshStandardMaterial color={hovered ? '#fffaf0' : CREAM_LIGHT} roughness={0.55} metalness={0.03} />
+      </RoundedBox>
+      <RoundedBox
+        args={[DRAWER_WIDTH - 0.18, DRAWER_HEIGHT - 0.12, 0.015]}
         radius={0.008}
         smoothness={2}
-        position={[side * -0.8, 1.72, 0.062]}
+        position={[0, 0, DRAWER_FRONT_Z + 0.025]}
       >
-        <meshStandardMaterial color={CREAM_DARK} roughness={0.66} metalness={0.02} />
+        <meshStandardMaterial color={hovered ? '#f3ecdf' : CREAM_DARK} roughness={0.64} metalness={0.02} />
       </RoundedBox>
 
-      {/* Brass pull */}
-      <mesh position={[side * -1.52, 1.62, 0.11]}>
-        <cylinderGeometry args={[0.016, 0.016, 0.5, 10]} />
+      {/* Brushed brass drawer pull + standoffs */}
+      <mesh position={[0, 0, DRAWER_FRONT_Z + 0.065]} rotation={[0, 0, Math.PI / 2]}>
+        <cylinderGeometry args={[0.012, 0.012, 0.3, 10]} />
         <meshStandardMaterial color={BRASS} metalness={0.92} roughness={0.24} />
       </mesh>
-      {[1.36, 1.88].map((y) => (
-        <mesh key={y} position={[side * -1.52, y, 0.075]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.011, 0.011, 0.07, 8]} />
+      {[-0.1, 0.1].map((hx) => (
+        <mesh key={hx} position={[hx, 0, DRAWER_FRONT_Z + 0.045]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.008, 0.008, 0.04, 8]} />
           <meshStandardMaterial color={BRASS} metalness={0.92} roughness={0.24} />
         </mesh>
       ))}
@@ -445,112 +634,189 @@ function Door({
   );
 }
 
-function WardrobeFrame() {
+function WardrobeFrame({
+  onToggleCarcass,
+  leftDrawerOpen,
+  onToggleLeftDrawer,
+  rightDrawerOpen,
+  onToggleRightDrawer,
+  setCursor,
+  onHoverInteractive,
+}: {
+  onToggleCarcass: () => void;
+  leftDrawerOpen: boolean;
+  onToggleLeftDrawer: () => void;
+  rightDrawerOpen: boolean;
+  onToggleRightDrawer: () => void;
+  setCursor: (cursor: string) => void;
+  onHoverInteractive: (hovering: boolean) => void;
+}) {
+  const handleCarcassClick = (event: ThreeEvent<MouseEvent>) => {
+    event.stopPropagation();
+    if (event.delta > 8) return;
+    onToggleCarcass();
+  };
+
   return (
     <group>
-      {/* Plinth and cornice */}
-      <RoundedBox args={[3.58, 0.16, 1.66]} radius={0.03} smoothness={3} position={[0, 0.08, 0]} castShadow>
-        <meshStandardMaterial color={CREAM_DARK} roughness={0.62} metalness={0.03} />
-      </RoundedBox>
-      <RoundedBox args={[3.62, 0.12, 1.7]} radius={0.028} smoothness={3} position={[0, 3.26, 0]} castShadow>
-        <meshStandardMaterial color={CREAM} roughness={0.5} metalness={0.04} />
-      </RoundedBox>
-
-      {/* Carcass */}
-      {[-1.68, 1.68].map((x) => (
-        <RoundedBox
-          key={x}
-          args={[0.1, 3.12, 1.54]}
-          radius={0.02}
-          smoothness={3}
-          position={[x, 1.7, 0]}
-          castShadow
-        >
-          <meshStandardMaterial color={CREAM} roughness={0.56} metalness={0.03} />
+      {/* Interactive exterior carcass (plinth, cornice, side walls, back panel) opens/closes the wardrobe doors */}
+      <group
+        name="wardrobe-carcass"
+        onClick={handleCarcassClick}
+        onPointerOver={(event) => {
+          event.stopPropagation();
+          if (event.pointerType === 'touch') return;
+          setCursor('pointer');
+          onHoverInteractive(true);
+        }}
+        onPointerOut={() => {
+          setCursor('');
+          onHoverInteractive(false);
+        }}
+      >
+        {/* Plinth and cornice */}
+        <RoundedBox args={[3.58, 0.16, 1.66]} radius={0.03} smoothness={3} position={[0, 0.08, 0]} castShadow>
+          <meshStandardMaterial color={CREAM_DARK} roughness={0.62} metalness={0.03} />
         </RoundedBox>
-      ))}
-      <RoundedBox args={[3.26, 3.12, 0.08]} radius={0.015} smoothness={2} position={[0, 1.7, -0.73]}>
-        <meshStandardMaterial color={INTERIOR} roughness={0.88} metalness={0.01} />
-      </RoundedBox>
-      <RoundedBox args={[3.24, 0.06, 1.46]} radius={0.012} smoothness={2} position={[0, 0.19, 0]}>
-        <meshStandardMaterial color={CREAM_DARK} roughness={0.78} />
-      </RoundedBox>
-      <RoundedBox args={[3.24, 0.05, 1.42]} radius={0.01} smoothness={2} position={[0, 3.16, 0]}>
-        <meshStandardMaterial color={CREAM_LIGHT} roughness={0.7} />
-      </RoundedBox>
+        <RoundedBox args={[3.62, 0.12, 1.7]} radius={0.028} smoothness={3} position={[0, 3.26, 0]} castShadow>
+          <meshStandardMaterial color={CREAM} roughness={0.5} metalness={0.04} />
+        </RoundedBox>
 
-      {/* Fluted back panel */}
-      {[-1.02, -0.34, 0.34, 1.02].map((x, index) => (
-        <mesh key={x} position={[x, 1.72, -0.675]}>
-          <boxGeometry args={[0.5, 2.7, 0.018]} />
-          <meshStandardMaterial color={index % 2 === 0 ? '#e6dbc9' : '#e9dfd0'} roughness={0.92} />
-        </mesh>
-      ))}
-
-      {/* Hanging rail */}
-      <mesh position={[0, 2.1, -0.27]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.017, 0.017, 2.72, 12]} />
-        <meshStandardMaterial color={BRASS} metalness={0.94} roughness={0.22} />
-      </mesh>
-      {[-1.4, 1.4].map((x) => (
-        <mesh key={x} position={[x, 2.1, -0.27]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.014, 0.014, 0.16, 8]} />
-          <meshStandardMaterial color={BRASS} metalness={0.94} roughness={0.22} />
-        </mesh>
-      ))}
-
-      {/* Lower shelf */}
-      <RoundedBox args={[3.02, 0.05, 0.92]} radius={0.01} smoothness={2} position={[0, 0.68, 0.17]} castShadow>
-        <meshStandardMaterial color={CREAM_LIGHT} roughness={0.62} metalness={0.03} />
-      </RoundedBox>
-      <mesh position={[0, 0.655, 0.63]}>
-        <boxGeometry args={[3.02, 0.07, 0.02]} />
-        <meshStandardMaterial color={BRASS} metalness={0.8} roughness={0.35} />
-      </mesh>
-
-      {/* Lower drawer fronts */}
-      {[-0.77, 0.77].map((x) => (
-        <group key={`drawer-${x}`}>
+        {/* Side walls */}
+        {[-1.68, 1.68].map((x) => (
           <RoundedBox
-            args={[1.42, 0.4, 0.05]}
-            radius={0.01}
-            smoothness={2}
-            position={[x, 0.42, 0.6]}
+            key={x}
+            args={[0.1, 3.12, 1.54]}
+            radius={0.02}
+            smoothness={3}
+            position={[x, 1.7, 0]}
             castShadow
           >
-            <meshStandardMaterial color={CREAM_LIGHT} roughness={0.58} metalness={0.03} />
+            <meshStandardMaterial color={CREAM} roughness={0.56} metalness={0.03} />
           </RoundedBox>
-          <mesh position={[x, 0.42, 0.635]} rotation={[0, 0, Math.PI / 2]}>
-            <cylinderGeometry args={[0.011, 0.011, 0.24, 8]} />
-            <meshStandardMaterial color={BRASS} metalness={0.92} roughness={0.24} />
-          </mesh>
-        </group>
-      ))}
+        ))}
 
-      {/* Soft interior lighting bars */}
-      {[-1.1, 1.1].map((x) => (
-        <mesh key={x} position={[x, 3.12, 0.1]}>
-          <boxGeometry args={[0.8, 0.018, 0.05]} />
-          <meshStandardMaterial color="#fff3dd" emissive="#ffdfae" emissiveIntensity={2.4} />
+        {/* Back wall & top/bottom interior decks */}
+        <RoundedBox args={[3.26, 3.12, 0.08]} radius={0.015} smoothness={2} position={[0, 1.7, -0.73]}>
+          <meshStandardMaterial color={INTERIOR} roughness={0.88} metalness={0.01} />
+        </RoundedBox>
+        <RoundedBox args={[3.26, 0.06, 1.46]} radius={0.012} smoothness={2} position={[0, 0.19, 0]}>
+          <meshStandardMaterial color={CREAM_DARK} roughness={0.78} />
+        </RoundedBox>
+        <RoundedBox args={[3.26, 0.05, 1.46]} radius={0.01} smoothness={2} position={[0, 3.165, 0]}>
+          <meshStandardMaterial color={CREAM_LIGHT} roughness={0.7} />
+        </RoundedBox>
+
+        {/* Fluted back panel */}
+        {[-1.02, -0.34, 0.34, 1.02].map((x, index) => (
+          <mesh key={x} position={[x, 1.72, -0.675]}>
+            <boxGeometry args={[0.5, 2.7, 0.018]} />
+            <meshStandardMaterial color={index % 2 === 0 ? '#e6dbc9' : '#e9dfd0'} roughness={0.92} />
+          </mesh>
+        ))}
+
+        {/* Architectural center mullion dividing left and right lower drawer bays */}
+        <mesh position={[0, 0.435, 0.01]} castShadow>
+          <boxGeometry args={[0.06, 0.43, 1.4]} />
+          <meshStandardMaterial color={CREAM_DARK} roughness={0.68} />
         </mesh>
-      ))}
+
+        {/* Main interior divider shelf separating upper doors and lower drawers */}
+        <RoundedBox args={[3.26, 0.05, 1.42]} radius={0.01} smoothness={2} position={[0, 0.675, 0.02]} castShadow>
+          <meshStandardMaterial color={CREAM_LIGHT} roughness={0.62} metalness={0.03} />
+        </RoundedBox>
+        <mesh position={[0, 0.675, 0.74]}>
+          <boxGeometry args={[3.24, 0.045, 0.022]} />
+          <meshStandardMaterial color={BRASS} metalness={0.85} roughness={0.32} />
+        </mesh>
+
+        {/* Upper interior storage shelf above hanging rail */}
+        <RoundedBox args={[3.26, 0.045, 0.74]} radius={0.01} smoothness={2} position={[0, 2.58, -0.32]} castShadow>
+          <meshStandardMaterial color={CREAM_LIGHT} roughness={0.62} metalness={0.03} />
+        </RoundedBox>
+        <mesh position={[0, 2.575, 0.055]}>
+          <boxGeometry args={[3.24, 0.03, 0.018]} />
+          <meshStandardMaterial color={BRASS} metalness={0.85} roughness={0.32} />
+        </mesh>
+        {/* Minimal linen archive boxes on the upper shelf */}
+        {[-0.95, 0.95].map((bx, idx) => (
+          <RoundedBox
+            key={bx}
+            args={[0.64, 0.24, 0.44]}
+            radius={0.016}
+            smoothness={2}
+            position={[bx, 2.725, -0.34]}
+            castShadow
+          >
+            <meshStandardMaterial color={idx === 0 ? '#dfd3c1' : '#d5c7b2'} roughness={0.88} />
+          </RoundedBox>
+        ))}
+
+        {/* Hanging rail */}
+        <mesh position={[0, 2.1, -0.27]} rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.017, 0.017, 2.72, 12]} />
+          <meshStandardMaterial color={BRASS} metalness={0.94} roughness={0.22} />
+        </mesh>
+        {[-1.4, 1.4].map((x) => (
+          <mesh key={x} position={[x, 2.1, -0.27]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.014, 0.014, 0.16, 8]} />
+            <meshStandardMaterial color={BRASS} metalness={0.94} roughness={0.22} />
+          </mesh>
+        ))}
+
+        {/* Soft interior lighting bars */}
+        {[-1.1, 1.1].map((x) => (
+          <mesh key={x} position={[x, 3.12, 0.1]}>
+            <boxGeometry args={[0.8, 0.018, 0.05]} />
+            <meshStandardMaterial color="#fff3dd" emissive="#ffdfae" emissiveIntensity={2.4} />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Independent Lower Drawers (Left & Right) positioned below the upper doors */}
+      <Drawer
+        name="lower-drawer-left"
+        x={-DRAWER_X}
+        open={leftDrawerOpen}
+        onToggle={onToggleLeftDrawer}
+        setCursor={setCursor}
+        onHoverInteractive={onHoverInteractive}
+      />
+      <Drawer
+        name="lower-drawer-right"
+        x={DRAWER_X}
+        open={rightDrawerOpen}
+        onToggle={onToggleRightDrawer}
+        setCursor={setCursor}
+        onHoverInteractive={onHoverInteractive}
+      />
     </group>
   );
 }
 
 /**
- * Wraps the shell and doors, measures the real bounding box once mounted, and
- * reports it upward so the camera fit uses actual geometry rather than guesses.
+ * Wraps the shell and upper doors, measures the real bounding box once mounted,
+ * and reports it upward so the camera fit uses actual geometry rather than guesses.
  */
 function WardrobeShell({
   open,
   onToggleOpen,
+  leftDrawerOpen,
+  onToggleLeftDrawer,
+  rightDrawerOpen,
+  onToggleRightDrawer,
   setCursor,
+  onHoverInteractive,
   onMeasured,
 }: {
   open: boolean;
   onToggleOpen: () => void;
+  leftDrawerOpen: boolean;
+  onToggleLeftDrawer: () => void;
+  rightDrawerOpen: boolean;
+  onToggleRightDrawer: () => void;
   setCursor: (cursor: string) => void;
+  onHoverInteractive: (hovering: boolean) => void;
   onMeasured: (bounds: WardrobeBounds) => void;
 }) {
   const shell = useRef<THREE.Group>(null);
@@ -566,8 +832,6 @@ function WardrobeShell({
     const center = box.getCenter(new THREE.Vector3());
     if (!Number.isFinite(size.x) || size.x <= 0 || size.y <= 0) return;
 
-    // The measured box already includes the closed doors, so its half-width is
-    // the true shell width. (The open-door envelope is added separately below.)
     const frameHalfWidth = Math.max(size.x / 2, 0.1);
 
     onMeasured({
@@ -575,20 +839,26 @@ function WardrobeShell({
       centerZ: 0,
       centerY: center.y,
       planes: [
-        // Closed shell: the front of the frame is the nearest surface.
+        // Closed shell: the front of the frame & drawers.
         {
-          z: 0.86,
+          z: 0.9,
           topY: box.max.y,
           bottomY: box.min.y,
           halfWidth: frameHalfWidth,
         },
-        // Doors fully open: they swing forward, so they are fitted at the near
-        // plane at which they would otherwise overlap the edges of the canvas.
+        // Upper doors fully open: they swing forward & outward.
         {
           z: OPEN_DOOR_NEAR_Z,
           topY: OPEN_DOOR_TOP_Y,
           bottomY: OPEN_DOOR_BOTTOM_Y,
           halfWidth: OPEN_DOOR_HALF_WIDTH,
+        },
+        // Lower drawers slid fully out along +Z.
+        {
+          z: OPEN_DRAWER_NEAR_Z,
+          topY: DRAWER_Y + DRAWER_HEIGHT / 2,
+          bottomY: box.min.y,
+          halfWidth: frameHalfWidth,
         },
       ],
     });
@@ -596,9 +866,29 @@ function WardrobeShell({
 
   return (
     <group ref={shell}>
-      <WardrobeFrame />
-      <Door side={-1} open={open} onToggle={onToggleOpen} setCursor={setCursor} />
-      <Door side={1} open={open} onToggle={onToggleOpen} setCursor={setCursor} />
+      <WardrobeFrame
+        onToggleCarcass={onToggleOpen}
+        leftDrawerOpen={leftDrawerOpen}
+        onToggleLeftDrawer={onToggleLeftDrawer}
+        rightDrawerOpen={rightDrawerOpen}
+        onToggleRightDrawer={onToggleRightDrawer}
+        setCursor={setCursor}
+        onHoverInteractive={onHoverInteractive}
+      />
+      <Door
+        side={-1}
+        open={open}
+        onToggle={onToggleOpen}
+        setCursor={setCursor}
+        onHoverInteractive={onHoverInteractive}
+      />
+      <Door
+        side={1}
+        open={open}
+        onToggle={onToggleOpen}
+        setCursor={setCursor}
+        onHoverInteractive={onHoverInteractive}
+      />
     </group>
   );
 }
@@ -616,16 +906,21 @@ type CameraRigProps = {
   bottomInset: number;
 };
 
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
 /**
  * Frames the whole wardrobe from its measured bounds instead of hardcoded
- * positions. Each slab of the model (closed shell and the swing-out doors) is
- * tested at its own depth, so the fit is valid at every aspect ratio and with
- * the doors either shut or open. The look-at point is shifted to the centre of
- * the area not covered by the header and the caption.
+ * positions. Each slab of the model (closed shell, swing-out upper doors, and
+ * slid-out lower drawers) is tested at its own depth, so the fit is valid at
+ * every aspect ratio. Preserves the active orbit azimuth/polar angle after the
+ * first mount so resizing never snaps the camera back to center.
  */
 function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
   const { camera, size, scene } = useThree();
   const controls = useThree((state) => state.controls) as unknown as OrbitLike | null;
+  const hasPlacedRef = useRef(false);
+  const hasBoundControlsRef = useRef(false);
+  const previousTargetRef = useRef(new THREE.Vector3(0, bounds.centerY, 0));
 
   useEffect(() => {
     const perspective = camera as THREE.PerspectiveCamera;
@@ -639,16 +934,12 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
     const safeTop = THREE.MathUtils.clamp(topInset, 0, height * 0.6);
     const safeBottom = THREE.MathUtils.clamp(bottomInset, 0, height * 0.35);
 
-    // Allowed region in normalised device coordinates. The wardrobe is kept
-    // clear of the header at the top and the caption at the bottom, with a
-    // small breathing margin on every edge.
     const pad = 0.05;
     const ndcX = 1 - pad;
     const ndcTop = 1 - (2 * safeTop) / height - pad;
     const ndcBottom = -1 + (2 * safeBottom) / height + pad;
     const ndcCenterY = (ndcTop + ndcBottom) / 2;
 
-    // Corner points of every slab of the model in world space.
     const corners: THREE.Vector3[] = [];
     for (const plane of bounds.planes) {
       for (const sx of [-1, 1]) {
@@ -662,7 +953,7 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
 
     const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ);
     const probe = new THREE.PerspectiveCamera(perspective.fov, aspect, 0.01, 1000);
-    const tilt = 0.055;
+    const tilt = 0.075;
 
     const project = (distance: number) => {
       probe.position.set(
@@ -693,8 +984,6 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
       return { fits, minX, maxX, minY, maxY };
     };
 
-    // Smallest camera distance at which every corner sits inside the allowed
-    // region. Binary search is exact for this monotonic relationship.
     const fitDistance = () => {
       let lo = 3;
       let hi = 60;
@@ -707,8 +996,6 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
       return hi;
     };
 
-    // Aim at the vertical centre of the cleared area, then re-fit. A few passes
-    // are enough because the offset changes the required distance only slightly.
     let distance = 8;
     for (let pass = 0; pass < 4; pass += 1) {
       distance = fitDistance();
@@ -718,19 +1005,26 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
     }
     distance = fitDistance();
 
-    perspective.position.set(
-      target.x,
-      target.y + Math.sin(tilt) * distance,
-      target.z + Math.cos(tilt) * distance
+    const currentOffset = perspective.position.clone().sub(previousTargetRef.current);
+    const spherical = new THREE.Spherical().setFromVector3(currentOffset);
+    const useCurrentAngles = hasPlacedRef.current && hasBoundControlsRef.current && currentOffset.lengthSq() > 0.01;
+    const desiredTheta = useCurrentAngles ? spherical.theta : INITIAL_SHOWCASE_AZIMUTH;
+    const desiredPhi = useCurrentAngles
+      ? THREE.MathUtils.clamp(spherical.phi, Math.PI * 0.24, Math.PI * 0.55)
+      : Math.PI / 2 - tilt;
+
+    const nextOffset = new THREE.Vector3().setFromSpherical(
+      new THREE.Spherical(distance, desiredPhi, desiredTheta)
     );
+    perspective.position.copy(target).add(nextOffset);
     perspective.near = Math.max(0.05, distance * 0.02);
     perspective.far = Math.max(60, distance * 5);
     perspective.updateProjectionMatrix();
     perspective.lookAt(target);
 
-    // Keep the gallery haze tied to the camera distance so the wardrobe is
-    // never fogged, while the far edge of the floor still dissolves into the
-    // background at any aspect ratio.
+    hasPlacedRef.current = true;
+    previousTargetRef.current.copy(target);
+
     const fog = scene.fog;
     if (fog && 'near' in fog && 'far' in fog) {
       fog.near = distance * 1.5;
@@ -738,6 +1032,7 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
     }
 
     if (controls) {
+      hasBoundControlsRef.current = true;
       controls.target.copy(target);
       controls.minDistance = Math.max(2.5, distance * 0.55);
       controls.maxDistance = distance * 1.8;
@@ -753,28 +1048,305 @@ type SceneProps = {
   active: boolean;
   open: boolean;
   onToggleOpen: () => void;
+  leftDrawerOpen?: boolean;
+  onToggleLeftDrawer?: () => void;
+  rightDrawerOpen?: boolean;
+  onToggleRightDrawer?: () => void;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onHover: (id: string | null) => void;
+  onAutoRotateChange?: (rotating: boolean) => void;
   reducedMotion: boolean;
   onReady: () => void;
+  onError: (error: Error) => void;
   topInset: number;
   bottomInset: number;
 };
+
+function CanvasLifecycle({
+  active,
+  onReady,
+  onError,
+}: {
+  active: boolean;
+  onReady: () => void;
+  onError: (error: Error) => void;
+}) {
+  const reported = useRef(false);
+  const { gl, invalidate } = useThree();
+
+  useEffect(() => {
+    invalidate();
+  }, [active, invalidate]);
+
+  useEffect(() => {
+    const canvas = gl?.domElement;
+    if (!canvas) return;
+
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      onError(new Error('3D graphics context was lost. Please retry to restore the wardrobe.'));
+    };
+
+    canvas.addEventListener('webglcontextlost', handleContextLost, false);
+    return () => {
+      canvas.removeEventListener('webglcontextlost', handleContextLost, false);
+    };
+  }, [gl, onError]);
+
+  useFrame(() => {
+    if (reported.current) return;
+    reported.current = true;
+    onReady();
+  });
+
+  return null;
+}
+
+/**
+ * Lightweight procedural studio reflection map. Avoids heavy HalfFloatType
+ * cubemap FBO passes during mount so WebGL initializes rapidly even on
+ * software or constrained GPUs.
+ */
+function StudioEnvironment() {
+  const { scene } = useThree();
+
+  useEffect(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const vertical = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    vertical.addColorStop(0, '#fff7ea');
+    vertical.addColorStop(0.42, '#f5ede0');
+    vertical.addColorStop(0.75, '#ebe1d0');
+    vertical.addColorStop(1, '#dfd3c0');
+    ctx.fillStyle = vertical;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const warmGlow = ctx.createRadialGradient(28, 22, 2, 28, 22, 26);
+    warmGlow.addColorStop(0, 'rgba(255, 236, 208, 0.85)');
+    warmGlow.addColorStop(1, 'rgba(255, 236, 208, 0)');
+    ctx.fillStyle = warmGlow;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const coolGlow = ctx.createRadialGradient(98, 20, 2, 98, 20, 24);
+    coolGlow.addColorStop(0, 'rgba(238, 241, 255, 0.65)');
+    coolGlow.addColorStop(1, 'rgba(238, 241, 255, 0)');
+    ctx.fillStyle = coolGlow;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const envTexture = new THREE.CanvasTexture(canvas);
+    envTexture.mapping = THREE.EquirectangularReflectionMapping;
+    envTexture.colorSpace = THREE.SRGBColorSpace;
+    envTexture.needsUpdate = true;
+
+    const previousEnv = scene.environment;
+    const previousIntensity = scene.environmentIntensity;
+    scene.environment = envTexture;
+    scene.environmentIntensity = 0.75;
+
+    return () => {
+      if (scene.environment === envTexture) {
+        scene.environment = previousEnv;
+        scene.environmentIntensity = previousIntensity;
+      }
+      envTexture.dispose();
+    };
+  }, [scene]);
+
+  return null;
+}
+
+function ShowcaseOrbitController({
+  active,
+  reducedMotion,
+  isInspecting,
+  isHoveringInteractiveRef,
+  lastInteractionAtRef,
+  onAutoRotateChange,
+}: {
+  active: boolean;
+  reducedMotion: boolean;
+  isInspecting: boolean;
+  isHoveringInteractiveRef: React.MutableRefObject<boolean>;
+  lastInteractionAtRef: React.MutableRefObject<number>;
+  onAutoRotateChange?: (rotating: boolean) => void;
+}) {
+  const { camera, gl } = useThree();
+  const controls = useThree((state) => state.controls) as unknown as OrbitLike | null;
+  const isOrbitingRef = useRef(false);
+  const isPointerDownRef = useRef(false);
+  const sweepDirRef = useRef<1 | -1>(1);
+  const lastReportedRotateRef = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    const dom = gl?.domElement;
+    if (!dom) return;
+
+    const handlePointerDown = () => {
+      isPointerDownRef.current = true;
+      lastInteractionAtRef.current = performance.now();
+    };
+    const handlePointerUp = () => {
+      isPointerDownRef.current = false;
+      lastInteractionAtRef.current = performance.now();
+    };
+    const handleWheel = () => {
+      lastInteractionAtRef.current = performance.now();
+    };
+
+    dom.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp, { passive: true });
+    window.addEventListener('pointercancel', handlePointerUp, { passive: true });
+    dom.addEventListener('wheel', handleWheel, { passive: true });
+
+    return () => {
+      dom.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      dom.removeEventListener('wheel', handleWheel);
+    };
+  }, [gl, lastInteractionAtRef]);
+
+  useFrame((_, delta) => {
+    const now = performance.now();
+    const recentlyInteracted =
+      lastInteractionAtRef.current > 0 &&
+      now - lastInteractionAtRef.current < INTERACTION_IDLE_RESUME_MS;
+
+    const shouldRotate =
+      active &&
+      !reducedMotion &&
+      !isOrbitingRef.current &&
+      !isPointerDownRef.current &&
+      !isHoveringInteractiveRef.current &&
+      !isInspecting &&
+      !recentlyInteracted;
+
+    if (lastReportedRotateRef.current !== shouldRotate) {
+      lastReportedRotateRef.current = shouldRotate;
+      onAutoRotateChange?.(shouldRotate);
+    }
+
+    if (!shouldRotate || !controls) return;
+
+    const dt = Math.min(delta, 0.05);
+    const offset = camera.position.clone().sub(controls.target);
+    const theta = Math.atan2(offset.x, offset.z);
+
+    if (theta >= AUTO_ROTATE_MAX_SWEEP) {
+      sweepDirRef.current = -1;
+    } else if (theta <= -AUTO_ROTATE_MAX_SWEEP) {
+      sweepDirRef.current = 1;
+    }
+
+    const distToBound =
+      sweepDirRef.current === 1
+        ? AUTO_ROTATE_MAX_SWEEP - theta
+        : theta + AUTO_ROTATE_MAX_SWEEP;
+    const speedFactor = distToBound < 0.1 ? Math.max(0.22, distToBound / 0.1) : 1;
+
+    const angleDelta = sweepDirRef.current * AUTO_ROTATE_SPEED * speedFactor * dt;
+    offset.applyAxisAngle(WORLD_UP, angleDelta);
+    camera.position.copy(controls.target).add(offset);
+    camera.lookAt(controls.target);
+  }, -2);
+
+  return (
+    <OrbitControls
+      makeDefault
+      enablePan={false}
+      enableDamping
+      dampingFactor={0.075}
+      rotateSpeed={0.7}
+      zoomSpeed={0.65}
+      minDistance={2.5}
+      maxDistance={20}
+      minPolarAngle={Math.PI * 0.24}
+      maxPolarAngle={Math.PI * 0.55}
+      touches={{
+        ONE: THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_ROTATE,
+      }}
+      onStart={() => {
+        isOrbitingRef.current = true;
+        lastInteractionAtRef.current = performance.now();
+      }}
+      onEnd={() => {
+        isOrbitingRef.current = false;
+        lastInteractionAtRef.current = performance.now();
+      }}
+    />
+  );
+}
 
 export function WardrobeScene({
   products,
   active,
   open,
   onToggleOpen,
+  leftDrawerOpen: controlledLeftDrawerOpen,
+  onToggleLeftDrawer,
+  rightDrawerOpen: controlledRightDrawerOpen,
+  onToggleRightDrawer,
   selectedId,
   onSelect,
   onHover,
+  onAutoRotateChange,
   reducedMotion,
   onReady,
+  onError,
   topInset,
   bottomInset,
 }: SceneProps) {
+  const [internalLeftDrawerOpen, setInternalLeftDrawerOpen] = useState(false);
+  const [internalRightDrawerOpen, setInternalRightDrawerOpen] = useState(false);
+
+  const leftDrawerOpen =
+    controlledLeftDrawerOpen !== undefined ? controlledLeftDrawerOpen : internalLeftDrawerOpen;
+  const rightDrawerOpen =
+    controlledRightDrawerOpen !== undefined ? controlledRightDrawerOpen : internalRightDrawerOpen;
+
+  const isHoverInteractiveRef = useRef(false);
+  const lastInteractionAtRef = useRef(0);
+
+  const markInteraction = useCallback(() => {
+    lastInteractionAtRef.current = performance.now();
+  }, []);
+
+  const handleHoverInteractive = useCallback((hovering: boolean) => {
+    isHoverInteractiveRef.current = hovering;
+    if (!hovering) {
+      lastInteractionAtRef.current = performance.now();
+    }
+  }, []);
+
+  const handleToggleDoors = useCallback(() => {
+    markInteraction();
+    onToggleOpen();
+  }, [markInteraction, onToggleOpen]);
+
+  const handleToggleLeftDrawer = useCallback(() => {
+    markInteraction();
+    if (onToggleLeftDrawer) {
+      onToggleLeftDrawer();
+    } else {
+      setInternalLeftDrawerOpen((value) => !value);
+    }
+  }, [markInteraction, onToggleLeftDrawer]);
+
+  const handleToggleRightDrawer = useCallback(() => {
+    markInteraction();
+    if (onToggleRightDrawer) {
+      onToggleRightDrawer();
+    } else {
+      setInternalRightDrawerOpen((value) => !value);
+    }
+  }, [markInteraction, onToggleRightDrawer]);
+
   useEffect(() => {
     const previous = document.body.style.cursor;
     return () => {
@@ -782,9 +1354,9 @@ export function WardrobeScene({
     };
   }, []);
 
-  const setCursor = (cursor: string) => {
+  const setCursor = useCallback((cursor: string) => {
     document.body.style.cursor = cursor;
-  };
+  }, []);
 
   const [bounds, setBounds] = useState<WardrobeBounds>(FALLBACK_BOUNDS);
   const handleMeasured = useCallback((next: WardrobeBounds) => setBounds(next), []);
@@ -806,43 +1378,54 @@ export function WardrobeScene({
     () =>
       folded.map((_, index) => [
         (index - (folded.length - 1) / 2) * 0.42,
-        0.71,
+        0.705,
         0.18,
       ]),
     [folded]
   );
 
+  const isInspecting = open || leftDrawerOpen || rightDrawerOpen || Boolean(selectedId);
+
   return (
     <Canvas
-      dpr={[1, 1.75]}
-      frameloop={active ? 'always' : 'never'}
-      gl={{ antialias: true, powerPreference: 'high-performance' }}
-      camera={{ position: [0, 2.0, 8], fov: 40, near: 0.1, far: 80 }}
-      onCreated={onReady}
+      dpr={[1, 1.5]}
+      frameloop={active ? 'always' : 'demand'}
+      gl={{ antialias: true, powerPreference: 'default' }}
+      camera={{ position: [1.8, 2.0, 8], fov: 40, near: 0.1, far: 80 }}
+      fallback={
+        <div className="flex h-full items-center justify-center bg-[#efe8dc] px-6 text-center" role="alert">
+          <p className="text-xs text-[#7b7061]">3D preview is unavailable in this browser.</p>
+        </div>
+      }
+      onCreated={({ gl }) => {
+        if (!gl || !gl.getContext()) {
+          onError(new Error('WebGL could not be initialized in this browser.'));
+        }
+      }}
     >
+      <CanvasLifecycle active={active} onReady={onReady} onError={onError} />
+      <StudioEnvironment />
       <color attach="background" args={[WALL]} />
       <fog attach="fog" args={[WALL, 15, 40]} />
       <CameraRig bounds={bounds} topInset={topInset} bottomInset={bottomInset} />
 
-      <ambientLight intensity={0.85} color="#fff6ea" />
+      <ambientLight intensity={0.9} color="#fff6ea" />
       <directionalLight position={[4.5, 6, 5]} intensity={1.55} color="#fff1dc" />
-      <directionalLight position={[-5, 3.5, 2.5]} intensity={0.55} color="#e9eeff" />
+      <directionalLight position={[-5, 3.5, 2.5]} intensity={0.6} color="#e9eeff" />
       <pointLight position={[0, 2.7, 0.35]} intensity={5.5} distance={4.6} color="#ffdfb0" />
       <pointLight position={[-1.35, 2.55, 0.25]} intensity={1.6} distance={3} color="#fff0cf" />
       <pointLight position={[1.35, 2.55, 0.25]} intensity={1.6} distance={3} color="#fff0cf" />
 
-      <Environment resolution={96} frames={1}>
-        <Lightformer intensity={2.4} position={[0, 4.5, 3.5]} scale={[7, 4, 1]} color="#fff5e6" />
-        <Lightformer intensity={1.3} position={[-4, 2.2, 2]} scale={[2, 4, 1]} color="#ffe9d0" />
-        <Lightformer intensity={1.1} position={[4, 2.4, 1.5]} scale={[2, 4, 1]} color="#eef1ff" />
-        <Lightformer intensity={0.9} position={[0, 1.4, -4]} scale={[8, 3, 1]} color="#f3e8d8" />
-      </Environment>
-
       <group position={[0, 0, 0]}>
         <WardrobeShell
           open={open}
-          onToggleOpen={onToggleOpen}
+          onToggleOpen={handleToggleDoors}
+          leftDrawerOpen={leftDrawerOpen}
+          onToggleLeftDrawer={handleToggleLeftDrawer}
+          rightDrawerOpen={rightDrawerOpen}
+          onToggleRightDrawer={handleToggleRightDrawer}
           setCursor={setCursor}
+          onHoverInteractive={handleHoverInteractive}
           onMeasured={handleMeasured}
         />
         {hanging.map((product, index) => (
@@ -855,6 +1438,8 @@ export function WardrobeScene({
             onSelect={onSelect}
             onHover={onHover}
             setCursor={setCursor}
+            onHoverInteractive={handleHoverInteractive}
+            onInteract={markInteraction}
           />
         ))}
         {folded.map((product, index) => (
@@ -867,6 +1452,8 @@ export function WardrobeScene({
             onSelect={onSelect}
             onHover={onHover}
             setCursor={setCursor}
+            onHoverInteractive={handleHoverInteractive}
+            onInteract={markInteraction}
           />
         ))}
       </group>
@@ -901,23 +1488,21 @@ export function WardrobeScene({
         position={[0, 0.012, 0.2]}
         opacity={0.42}
         scale={9}
-        blur={2.8}
+        resolution={192}
+        smooth={false}
+        blur={2.4}
         far={4}
         frames={1}
         color="#6d5f4d"
       />
 
-      <OrbitControls
-        makeDefault
-        enablePan={false}
-        enableDamping
-        dampingFactor={0.075}
-        rotateSpeed={0.7}
-        zoomSpeed={0.65}
-        minDistance={2.5}
-        maxDistance={20}
-        minPolarAngle={Math.PI * 0.24}
-        maxPolarAngle={Math.PI * 0.55}
+      <ShowcaseOrbitController
+        active={active}
+        reducedMotion={reducedMotion}
+        isInspecting={isInspecting}
+        isHoveringInteractiveRef={isHoverInteractiveRef}
+        lastInteractionAtRef={lastInteractionAtRef}
+        onAutoRotateChange={onAutoRotateChange}
       />
     </Canvas>
   );

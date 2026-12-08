@@ -32,10 +32,10 @@ export class RazorpayRequestError extends Error {
 }
 
 function getCredentials() {
-  // VITE_ prefixed keys are supported as a convenience for local dev, but the
-  // unprefixed server keys should be preferred in production.
-  const keyId = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET || process.env.VITE_RAZORPAY_KEY_SECRET;
+  // Only unprefixed server keys are accepted. A VITE_ prefixed secret can be
+  // bundled into the browser, so it must never be used for server payments.
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
   if (!keyId || !keySecret) {
     throw new RazorpayConfigError();

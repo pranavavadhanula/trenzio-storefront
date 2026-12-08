@@ -1,17 +1,7 @@
 import { Product } from '../types';
-import { PRODUCTS as FALLBACK_PRODUCTS } from '../data/products';
 
-export interface ShopifyConfig {
-  storeDomain: string;
-  storefrontAccessToken: string;
-  apiVersion: string;
-}
-
-export const SHOPIFY_CONFIG: ShopifyConfig = {
-  storeDomain: import.meta.env.VITE_SHOPIFY_STORE_DOMAIN || '1wjf10-4s.myshopify.com',
-  storefrontAccessToken: import.meta.env.VITE_SHOPIFY_STOREFRONT_TOKEN || '45127a4713c0f23b7b46156d3bf06d6a',
-  apiVersion: '2024-07',
-};
+const SHOPIFY_PROXY_PATH = '/api/shopify/graphql';
+const SHOPIFY_CHECKOUT_PATH = '/api/shopify/checkout';
 
 export type ShopifyCheckoutItem = {
   variantId: string;
@@ -24,74 +14,39 @@ type ShopifyGraphQLResponse<T> = {
 };
 
 /**
- * Executes a Storefront API GraphQL query.
+ * Executes a Storefront API GraphQL query through our server-side proxy.
  *
- * Browser calls go through our own /api/shopify/graphql proxy because the
- * Shopify Storefront API blocks cross-origin requests from the storefront
- * domain. The direct call remains as a fallback for static previews where the
- * API function is unavailable.
+ * The browser never receives a Shopify access token. If the server is not
+ * configured, the proxy returns a safe 503 and this function returns null so
+ * the UI can show its empty state instead of crashing.
  */
 export async function shopifyFetch<T>(query: string, variables: Record<string, any> = {}): Promise<T | null> {
-  const domain = SHOPIFY_CONFIG.storeDomain;
-  const token = SHOPIFY_CONFIG.storefrontAccessToken;
-  const version = SHOPIFY_CONFIG.apiVersion;
-
-  if (!token || token.trim() === '' || token === 'your_storefront_access_token_here') {
-    return null;
-  }
-
   try {
-    const response = await fetch('/api/shopify/graphql', {
+    const response = await fetch(SHOPIFY_PROXY_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables }),
     });
 
-    // The proxy is unavailable on static previews — fall back to Shopify directly.
-    if (response.status === 404 || response.status === 405) {
-      return await shopifyFetchDirect<T>(domain, token, version, query, variables);
-    }
-
     if (!response.ok) {
-      console.warn(`[Shopify API] HTTP Error: ${response.status} ${response.statusText}`);
+      const payload = await response.json().catch(() => null);
+      const message =
+        (payload as { error?: string } | null)?.error ||
+        (payload as { errors?: Array<{ message?: string }> } | null)?.errors?.[0]?.message ||
+        `Shopify request failed (${response.status}).`;
+      console.warn('[Shopify API]', message);
       return null;
     }
 
     const json: ShopifyGraphQLResponse<T> = await response.json();
     if (json.errors && json.errors.length > 0) {
-      console.warn('[Shopify API] GraphQL Errors:', json.errors);
+      console.warn('[Shopify API] GraphQL errors:', json.errors.map((error) => error.message).filter(Boolean));
       return null;
     }
 
     return json.data || null;
   } catch (error) {
-    console.warn('[Shopify API] Network error connecting to Shopify:', error);
-    return null;
-  }
-}
-
-async function shopifyFetchDirect<T>(
-  domain: string,
-  token: string,
-  version: string,
-  query: string,
-  variables: Record<string, any>,
-): Promise<T | null> {
-  try {
-    const response = await fetch(`https://${domain}/api/${version}/graphql.json`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Shopify-Storefront-Access-Token': token,
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-
-    if (!response.ok) return null;
-    const json: ShopifyGraphQLResponse<T> = await response.json();
-    if (json.errors && json.errors.length > 0) return null;
-    return json.data || null;
-  } catch {
+    console.warn('[Shopify API] Could not reach the Shopify proxy.', error);
     return null;
   }
 }
@@ -221,108 +176,33 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
 }
 
 /**
- * Creates a Shopify checkout session.
- * 1. If a Storefront API token is present, it uses Shopify's GraphQL CartCreate API.
- * 2. If no token is configured, it automatically uses Shopify's Universal Cart Permalink 
- *    (Direct secure checkout with ZERO tokens needed!).
+ * Creates a Shopify checkout session through the server.
+ *
+ * Cart creation needs the Storefront token, so it runs on the server. The
+ * browser receives only the final hosted checkout URL.
  */
 export async function createShopifyCheckout(
   lineItems: ShopifyCheckoutItem[],
-  countryCode: string = "IN",
+  countryCode: string = 'IN',
   discountCode?: string
 ): Promise<string> {
-  const domain = SHOPIFY_CONFIG.storeDomain;
-  const token = SHOPIFY_CONFIG.storefrontAccessToken;
-  const version = SHOPIFY_CONFIG.apiVersion;
-
   if (!lineItems.length) {
-    throw new Error("Your shopping bag is empty.");
+    throw new Error('Your shopping bag is empty.');
   }
 
-  // METHOD 1: If user has a valid Storefront token, use GraphQL CartCreate
-  if (token && token.trim().length > 0 && token !== 'your_storefront_access_token_here') {
-    for (const item of lineItems) {
-      if (!item.variantId || item.quantity < 1) {
-        throw new Error("Invalid product variant or quantity.");
-      }
-    }
-
-    const query = `
-      mutation CartCreate($input: CartInput!) {
-        cartCreate(input: $input) {
-          cart {
-            id
-            checkoutUrl
-          }
-          userErrors {
-            field
-            message
-          }
-        }
-      }
-    `;
-
-    try {
-      const inputPayload: any = {
-        lines: lineItems.map((item) => ({
-          merchandiseId: item.variantId.startsWith('gid://')
-            ? item.variantId
-            : `gid://shopify/ProductVariant/${item.variantId}`,
-          quantity: item.quantity,
-        })),
-        buyerIdentity: {
-          countryCode,
-        },
-      };
-
-      if (discountCode) {
-        inputPayload.discountCodes = [discountCode];
-      }
-
-      const response = await fetch(
-        `https://${domain}/api/${version}/graphql.json`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Shopify-Storefront-Access-Token": token,
-          },
-          body: JSON.stringify({
-            query,
-            variables: {
-              input: inputPayload,
-            },
-          }),
-        }
-      );
-
-      if (response.ok) {
-        const result: ShopifyGraphQLResponse<{
-          cartCreate: {
-            cart: { id: string; checkoutUrl: string } | null;
-            userErrors: Array<{ field: string[] | null; message: string }>;
-          };
-        }> = await response.json();
-
-        const payload = result.data?.cartCreate;
-        if (payload?.cart?.checkoutUrl) {
-          return payload.cart.checkoutUrl;
-        }
-      }
-    } catch (err) {
-      console.warn('[Shopify API] GraphQL cartCreate failed, using universal cart permalink fallback:', err);
-    }
-  }
-
-  // METHOD 2: Shopify Universal Cart Permalink (100% Free, Zero Tokens Required!)
-  // Format: https://{store}.myshopify.com/cart/{variantId}:{qty},{variantId}:{qty}
-  const cleanItems = lineItems.map((item) => {
-    const rawId = item.variantId.replace('gid://shopify/ProductVariant/', '').replace('prod_', '');
-    return `${rawId}:${item.quantity}`;
+  const response = await fetch(SHOPIFY_CHECKOUT_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lineItems, countryCode, discountCode }),
   });
 
-  const discountParam = discountCode ? `&discount=${encodeURIComponent(discountCode)}` : '';
-  return `https://${domain}/cart/${cleanItems.join(',')}?currency=INR${discountParam}`;
+  const data = (await response.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+
+  if (!response.ok || typeof data.checkoutUrl !== 'string') {
+    throw new Error(data.error || 'Could not start Shopify checkout. Please try again.');
+  }
+
+  return data.checkoutUrl;
 }
 
 // -------------------------------------------------------------
@@ -420,10 +300,8 @@ export async function shopifyCustomerAccessTokenCreate(
     console.warn('[Shopify Customer API] customerAccessTokenCreate error:', err);
   }
 
-  // Fallback simulation when Storefront Token is not yet configured by merchant
   return {
-    accessToken: `shpat_simulated_${Date.now()}`,
-    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    errors: ['Shopify customer accounts are unavailable. Please try again later.'],
   };
 }
 

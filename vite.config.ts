@@ -3,6 +3,9 @@ import react from '@vitejs/plugin-react';
 import { trevoriApiPlugin } from './server/vitePluginApi';
 
 const SERVER_ENV_KEYS = [
+  'SHOPIFY_STORE_DOMAIN',
+  'SHOPIFY_STOREFRONT_TOKEN',
+  'SHOPIFY_API_VERSION',
   'OPENAI_API_KEY',
   'DATABASE_URL',
   'POSTGRES_URL',

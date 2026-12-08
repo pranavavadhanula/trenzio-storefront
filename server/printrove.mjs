@@ -3,9 +3,11 @@
  * Manages fetching products, mockups, designs, and orders from Printrove API
  */
 
-// Tokens must come from the environment. A token was previously committed to
-// this repository and should be rotated in the Printrove dashboard.
-const DEFAULT_PRINTROVE_TOKEN = process.env.PRINTROVE_API_TOKEN || '';
+// Tokens must come from the environment. Read dynamically so Vite dev middleware
+// can populate process.env from .env before requests run.
+function getPrintroveToken() {
+  return process.env.PRINTROVE_API_TOKEN || '';
+}
 const PRINTROVE_BASE_URL = 'https://api.printrove.com/api/external';
 
 let cachedProducts = null;
@@ -39,13 +41,13 @@ function mapPrintroveGender(categoryName) {
 /**
  * Fetches all products and their full variant mockups from Printrove
  */
-export async function fetchPrintroveStoreProducts(token = DEFAULT_PRINTROVE_TOKEN, forceRefresh = false) {
+export async function fetchPrintroveStoreProducts(token, forceRefresh = false) {
   const now = Date.now();
   if (!forceRefresh && cachedProducts && (now - lastFetchTime < CACHE_TTL_MS)) {
     return cachedProducts;
   }
 
-  const effectiveToken = token || DEFAULT_PRINTROVE_TOKEN;
+  const effectiveToken = token || getPrintroveToken();
   if (!effectiveToken) {
     return [];
   }
@@ -226,8 +228,11 @@ export async function fetchPrintroveStoreProducts(token = DEFAULT_PRINTROVE_TOKE
 /**
  * Fetches designs from Printrove Design Library
  */
-export async function fetchPrintroveDesigns(token = DEFAULT_PRINTROVE_TOKEN) {
-  const effectiveToken = token || DEFAULT_PRINTROVE_TOKEN;
+export async function fetchPrintroveDesigns(token) {
+  const effectiveToken = token || getPrintroveToken();
+  if (!effectiveToken) {
+    return [];
+  }
   try {
     const resp = await fetch(`${PRINTROVE_BASE_URL}/designs?page=1&per_page=20`, {
       headers: {

@@ -37,11 +37,14 @@ npm run dev
 Open [http://localhost:5173](http://localhost:5173) in your browser.
 
 ### 2. Connect Your Real Shopify Store
-Create a `.env` file in the project root:
+Add the Storefront API values to your **server** environment:
 ```env
-VITE_SHOPIFY_STORE_DOMAIN="your-store-name.myshopify.com"
-VITE_SHOPIFY_STOREFRONT_TOKEN="your_storefront_access_token_here"
+SHOPIFY_STORE_DOMAIN="your-store-name.myshopify.com"
+SHOPIFY_STOREFRONT_TOKEN="your_storefront_access_token_here"
+SHOPIFY_API_VERSION="2026-10"
 ```
+
+These are server-only. The browser calls `/api/shopify/graphql` and never receives the token.
 
 To get your Storefront token in Shopify:
 1. Go to **Shopify Admin > Settings > Apps and sales channels > Develop apps**.

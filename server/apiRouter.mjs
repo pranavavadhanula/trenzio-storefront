@@ -44,6 +44,12 @@ import { createRazorpayOrder, verifyRazorpayPaymentSignature } from './razorpay.
 import { computeOrderTotals, findCoupon } from './pricing.mjs';
 import { createBackup, exportStoreData, listBackups } from './backup.mjs';
 import { fetchPrintroveDesigns, fetchPrintroveStoreProducts } from './printrove.mjs';
+import {
+  ShopifyConfigError,
+  ShopifyRequestError,
+  createShopifyCheckoutUrl,
+  shopifyGraphql,
+} from './shopify.mjs';
 
 const ORDER_STATUSES = [
   'pending',
@@ -1207,8 +1213,8 @@ export async function handleApiRequest(req, res) {
     if (path === '/api/admin/export' && method === 'GET') return await route(handleExport);
 
     // ---- Shopify Storefront proxy ----
-    // The Storefront API does not allow browser calls from arbitrary origins
-    // (CORS), so the catalog is fetched same-origin through this route.
+    // The Storefront API token stays on the server. The browser only talks to
+    // this same-origin route, so the token is never shipped in client code.
     if (path === '/api/shopify/graphql' && method === 'POST') {
       return await route(async (request, response) => {
         const body = await readJsonBody(request);
@@ -1216,22 +1222,25 @@ export async function handleApiRequest(req, res) {
           sendJson(response, 400, { errors: [{ message: 'Missing GraphQL query' }] });
           return;
         }
-        const domain = process.env.SHOPIFY_STORE_DOMAIN || '1wjf10-4s.myshopify.com';
-        const token = process.env.SHOPIFY_STOREFRONT_TOKEN || '45127a4713c0f23b7b46156d3bf06d6a';
-        const version = process.env.SHOPIFY_API_VERSION || '2024-07';
-        const upstream = await fetch(`https://${domain}/api/${version}/graphql.json`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Shopify-Storefront-Access-Token': token,
-          },
-          body: JSON.stringify({ query: body.query, variables: body.variables || {} }),
-        });
-        const text = await upstream.text();
+
+        const upstream = await shopifyGraphql(body.query, body.variables || {});
+        setSecurityHeaders(response);
         response.statusCode = upstream.status;
-        response.setHeader('Content-Type', 'application/json');
-        response.setHeader('Cache-Control', 'no-store, max-age=0');
-        response.end(text);
+        response.setHeader('Content-Type', upstream.contentType);
+        response.end(upstream.body);
+      });
+    }
+
+    // ---- Shopify checkout ----
+    // Cart creation also runs on the server so the browser never needs a token.
+    if (path === '/api/shopify/checkout' && method === 'POST') {
+      return await route(async (request, response) => {
+        const body = await readJsonBody(request);
+        const checkoutUrl = await createShopifyCheckoutUrl(body?.lineItems, {
+          countryCode: body?.countryCode,
+          discountCode: body?.discountCode,
+        });
+        sendJson(response, 200, { checkoutUrl });
       });
     }
 
@@ -1262,12 +1271,16 @@ export async function handleApiRequest(req, res) {
       err instanceof AuthError ||
       err instanceof DatabaseNotConfiguredError ||
       err instanceof MailNotConfiguredError ||
+      err instanceof ShopifyConfigError ||
+      err instanceof ShopifyRequestError ||
       err?.name === 'AuthError' ||
       err?.name === 'DatabaseNotConfiguredError' ||
       err?.name === 'MailNotConfiguredError' ||
       err?.name === 'MailDeliveryError' ||
       err?.name === 'RazorpayConfigError' ||
-      err?.name === 'RazorpayRequestError';
+      err?.name === 'RazorpayRequestError' ||
+      err?.name === 'ShopifyConfigError' ||
+      err?.name === 'ShopifyRequestError';
 
     if (isKnown) {
       sendJson(res, status >= 400 && status < 600 ? status : 400, {

@@ -33,7 +33,7 @@ function WardrobeGrid({ products }: { products: Product[] }) {
 
 type BoundaryProps = {
   children: React.ReactNode;
-  onError: () => void;
+  onError: (error: Error) => void;
 };
 
 class WardrobeBoundary extends React.Component<BoundaryProps, { failed: boolean }> {
@@ -43,9 +43,9 @@ class WardrobeBoundary extends React.Component<BoundaryProps, { failed: boolean 
     return { failed: true };
   }
 
-  componentDidCatch(error: unknown) {
+  componentDidCatch(error: Error) {
     console.error('3D wardrobe failed to render:', error);
-    this.props.onError();
+    this.props.onError(error);
   }
 
   render() {
@@ -53,26 +53,17 @@ class WardrobeBoundary extends React.Component<BoundaryProps, { failed: boolean 
   }
 }
 
-function supportsWebGL() {
-  try {
-    const canvas = document.createElement('canvas');
-    return Boolean(
-      window.WebGLRenderingContext &&
-        (canvas.getContext('webgl2') || canvas.getContext('webgl'))
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function WardrobeExperience({ products, isLoading = false }: WardrobeExperienceProps) {
   const { formatPrice } = useShop();
   const [open, setOpen] = useState(false);
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [autoRotating, setAutoRotating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [canRender3D, setCanRender3D] = useState<boolean | null>(null);
   const [useGrid, setUseGrid] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [sceneAttempt, setSceneAttempt] = useState(0);
   const [ready, setReady] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [visible, setVisible] = useState(true);
@@ -84,9 +75,8 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
   const wardrobeProducts = useMemo(() => products.slice(0, 8), [products]);
 
   useEffect(() => {
-    setCanRender3D(supportsWebGL());
-
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');    const updateMotion = () => setReducedMotion(motionQuery.matches);
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const updateMotion = () => setReducedMotion(motionQuery.matches);
     updateMotion();
     motionQuery.addEventListener?.('change', updateMotion);
 
@@ -95,7 +85,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
     if (node && 'IntersectionObserver' in window) {
       observer = new IntersectionObserver(
         ([entry]) => setVisible(entry.isIntersecting),
-        { rootMargin: '120px' }
+        { rootMargin: '320px 0px' }
       );
       observer.observe(node);
     }
@@ -153,21 +143,48 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
 
   const selected = wardrobeProducts.find((product) => product.id === selectedId) ?? null;
   const hovered = wardrobeProducts.find((product) => product.id === hoveredId) ?? null;
-  const show3D = canRender3D !== false && !useGrid && !failed;
+  const show3D = !useGrid && !failure;
+
+  useEffect(() => {
+    if (!show3D || ready || failure) return;
+    const watchdog = window.setTimeout(() => {
+      setFailure('The 3D wardrobe took too long to initialize. Please retry or switch to grid view.');
+    }, 10000);
+    return () => window.clearTimeout(watchdog);
+  }, [show3D, ready, failure, sceneAttempt]);
+
+  const retryScene = () => {
+    setReady(false);
+    setFailure(null);
+    setSceneAttempt((attempt) => attempt + 1);
+  };
 
   const toggleDoors = () => {
     setOpen((value) => !value);
     setHoveredId(null);
   };
 
+  const toggleLeftDrawer = () => {
+    setLeftDrawerOpen((value) => !value);
+  };
+
+  const toggleRightDrawer = () => {
+    setRightDrawerOpen((value) => !value);
+  };
+
   return (
     <section
       aria-label="Interactive 3D wardrobe"
+      data-wardrobe-ready={ready ? 'true' : 'false'}
+      data-wardrobe-open={open ? 'true' : 'false'}
+      data-drawer-left={leftDrawerOpen ? 'true' : 'false'}
+      data-drawer-right={rightDrawerOpen ? 'true' : 'false'}
+      data-auto-rotating={autoRotating ? 'true' : 'false'}
       className="relative h-[calc(100svh-var(--trevori-nav-h,0px))] min-h-[560px] w-full overflow-hidden bg-[#efe8dc]"
     >
-      {/* Editorial header — overlaid on the scene so the wardrobe fills the screen */}
+      {/* Editorial header — pointer-events-none on wrapper so upper doors remain clickable across the full frame */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-56 bg-gradient-to-b from-[#f7f2e8] via-[#f7f2e8]/85 to-transparent sm:h-64" />
-      <div ref={headerRef} className="absolute inset-x-0 top-0 z-40 flex flex-wrap items-end justify-between gap-3 px-4 pb-10 pt-4 sm:gap-4 sm:px-8 sm:pt-6">
+      <div ref={headerRef} className="pointer-events-none absolute inset-x-0 top-0 z-40 flex flex-wrap items-end justify-between gap-3 px-4 pb-10 pt-4 sm:gap-4 sm:px-8 sm:pt-6">
         <div>
           <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.34em] text-[#9a876c]">
             Trevori Atelier &middot; Interactive 3D
@@ -182,7 +199,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           {show3D && (
             <button
               type="button"
@@ -192,37 +209,35 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
               {open ? 'Close doors' : 'Open wardrobe'}
             </button>
           )}
-          {canRender3D !== false && !failed && (
-            <button
-              type="button"
-              onClick={() => setUseGrid((value) => !value)}
-              className="border border-[#c9bda9] bg-[#fffdf8] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#5f5546] transition-colors hover:border-[#2b251e] hover:text-[#2b251e]"
-            >
-              {useGrid ? '3D view' : 'Grid view'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (useGrid) {
+                setReady(false);
+                setFailure(null);
+                setSceneAttempt((attempt) => attempt + 1);
+                setUseGrid(false);
+              } else {
+                setReady(false);
+                setUseGrid(true);
+              }
+            }}
+            className="border border-[#c9bda9] bg-[#fffdf8] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#5f5546] transition-colors hover:border-[#2b251e] hover:text-[#2b251e]"
+          >
+            {useGrid ? '3D view' : 'Grid view'}
+          </button>
         </div>
       </div>
 
       <div
         ref={containerRef}
-        className="relative h-full w-full"
+        className={`relative h-full w-full ${show3D ? 'touch-none' : ''}`}
       >
-        {/* Loading shimmer while capability detection and chunk load finish */}
-        {canRender3D === null && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#efe8dc]">
-            <div className="h-40 w-40 animate-pulse rounded-full bg-[#e2d7c5]" />
-          </div>
-        )}
-
-        {canRender3D === false && (
-          <div className="absolute inset-x-0 top-24 z-40 bg-[#f8f4ec]/95 px-4 py-3 text-center text-[11px] text-[#7b7061] sm:top-28">
-            3D preview is not available on this device, so here is the collection as a grid.
-          </div>
-        )}
-
         {show3D && (
-          <WardrobeBoundary onError={() => setFailed(true)}>
+          <WardrobeBoundary
+            key={sceneAttempt}
+            onError={(error) => setFailure(error.message || 'The 3D preview could not start.')}
+          >
             <div
               className={`h-full w-full transition-opacity duration-700 ${
                 ready ? 'opacity-100' : 'opacity-0'
@@ -230,19 +245,58 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
             >
               <WardrobeScene
                 products={wardrobeProducts}
-                active={visible}
+                active={visible || !ready}
                 open={open}
                 onToggleOpen={toggleDoors}
+                leftDrawerOpen={leftDrawerOpen}
+                onToggleLeftDrawer={toggleLeftDrawer}
+                rightDrawerOpen={rightDrawerOpen}
+                onToggleRightDrawer={toggleRightDrawer}
                 selectedId={selectedId}
                 onSelect={setSelectedId}
                 onHover={setHoveredId}
+                onAutoRotateChange={setAutoRotating}
                 reducedMotion={reducedMotion}
                 onReady={() => setReady(true)}
+                onError={(error) => setFailure(error.message)}
                 topInset={insets.top}
                 bottomInset={insets.bottom}
               />
             </div>
           </WardrobeBoundary>
+        )}
+
+        {show3D && !ready && !failure && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#efe8dc]/80" role="status" aria-live="polite">
+            <div className="flex flex-col items-center gap-3 text-center text-[#7b7061]">
+              <div className="h-12 w-12 animate-pulse rounded-full bg-[#e2d7c5]" />
+              <p className="text-xs font-medium tracking-wide">Preparing the 3D wardrobe…</p>
+            </div>
+          </div>
+        )}
+
+        {failure && !useGrid && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#efe8dc] px-6 text-center" role="alert">
+            <div className="max-w-sm border border-[#c9bda9] bg-[#fbf8f1] p-6 shadow-[0_18px_50px_rgba(60,48,34,0.14)]">
+              <p className="font-serif text-lg text-[#2b251e]">The 3D wardrobe could not load.</p>
+              <p className="mt-2 text-xs text-[#7b7061]">{failure}</p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button type="button" onClick={retryScene} className="border border-[#2b251e] bg-[#2b251e] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#fbf7ef]">
+                  Retry wardrobe
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFailure(null);
+                    setUseGrid(true);
+                  }}
+                  className="border border-[#c9bda9] bg-[#fffdf8] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#5f5546]"
+                >
+                  Grid view
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {!show3D && (
@@ -251,38 +305,28 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
           </div>
         )}
 
-        {show3D && !isLoading && wardrobeProducts.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
-            <div className="border border-[#c9bda9] bg-[#fbf8f1]/92 px-5 py-4 text-center shadow-[0_18px_50px_rgba(60,48,34,0.14)] backdrop-blur-sm">
-              <p className="text-[9px] font-semibold uppercase tracking-[0.28em] text-[#9a876c]">Trevori Atelier</p>
-              <p className="mt-1 font-serif text-base text-[#2b251e] sm:text-lg">The wardrobe is being dressed</p>
-              <p className="mt-1 text-[11px] text-[#7b7061]">New pieces arrive with the next collection sync.</p>
-            </div>
-          </div>
-        )}
-
         {/* Interaction hint / hovered piece caption */}
         {show3D && (
           <div
             ref={hintRef}
-            className={`pointer-events-none absolute bottom-4 left-4 z-10 max-w-[70%] transition-opacity duration-300 sm:bottom-5 sm:left-6 ${
+            className={`pointer-events-none absolute bottom-4 left-4 z-10 max-w-[75%] transition-opacity duration-300 sm:bottom-5 sm:left-6 ${
               selected ? 'opacity-0' : 'opacity-100'
             }`}
           >
             <p className="mb-1 text-[9px] font-semibold uppercase tracking-[0.28em] text-[#8b7c66]">
-              {hovered ? 'In focus' : 'Gallery controls'}
+              {hovered ? 'In focus' : autoRotating ? 'Auto-rotating · Interactive 3D' : 'Gallery controls'}
             </p>
             <p className="min-h-[2.6em] font-serif text-base leading-tight text-[#2b251e] sm:min-h-[1.35em] sm:text-lg">
               {hovered
                 ? hovered.name
                 : open
-                ? 'Drag to explore \u00b7 select a garment for details'
-                : 'Drag to explore \u00b7 tap the doors to open'}
+                ? 'Drag to explore \u00b7 select a garment or slide drawers'
+                : 'Tap upper doors for shelves \u00b7 tap lower drawers to slide'}
             </p>
             <p className="mt-1 hidden text-[10px] text-[#7b7061] sm:block">
               {open
-                ? 'Tap a door or use the button above to close'
-                : 'Scroll or pinch to zoom \u00b7 select any garment for details'}
+                ? 'Tap doors to close \u00b7 scroll or pinch to zoom'
+                : 'Drag to orbit 360\u00b0 \u00b7 scroll or pinch to zoom'}
             </p>
           </div>
         )}

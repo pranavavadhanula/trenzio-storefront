@@ -60,12 +60,14 @@ function MainStorefront() {
   const isAdminPage = pathname.startsWith('/admin');
   const hideCustomerChrome = isAuthPage || isAdminPage;
 
-  // Listen for Google OAuth callback access_token hash
+  // Listen for Google OAuth callback access_token hash on non-auth routes
   useEffect(() => {
+    if (isAuthPage) return;
     if (window.location.hash && window.location.hash.includes('access_token=')) {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
       const accessToken = hashParams.get('access_token');
       if (accessToken) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
         authApi
           .google(accessToken)
           .then((profile) => {
@@ -82,7 +84,6 @@ function MainStorefront() {
               authProvider: 'google',
               hasPassword: profile.hasPassword,
             });
-            window.history.replaceState(null, '', window.location.pathname);
             navigate('/#wardrobe');
           })
           .catch((err) => {
@@ -90,7 +91,7 @@ function MainStorefront() {
           });
       }
     }
-  }, [login, navigate]);
+  }, [isAuthPage, login, navigate]);
 
   return (
     <div className="min-h-screen w-full max-w-full bg-[#F4F1EA] text-[#171717] flex flex-col font-sans selection:bg-[#DDD8CE] selection:text-[#171717]">
