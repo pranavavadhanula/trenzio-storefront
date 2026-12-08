@@ -103,31 +103,6 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
     };
   }, []);
 
-  // Keep the section exactly one viewport tall beneath the sticky navigation,
-  // whatever height the header currently is (it gains a search row on mobile).
-  useEffect(() => {
-    const header = document.querySelector('header');
-    const root = document.documentElement;
-    if (!header) return;
-
-    const sync = () => {
-      const h = Math.round(header.getBoundingClientRect().height);
-      if (h > 0) root.style.setProperty('--trevori-nav-h', `${h}px`);
-    };
-
-    sync();
-    const resizeObserver = new ResizeObserver(sync);
-    resizeObserver.observe(header);
-    window.addEventListener('resize', sync);
-    window.addEventListener('orientationchange', sync);
-
-    return () => {
-      resizeObserver.disconnect();
-      window.removeEventListener('resize', sync);
-      window.removeEventListener('orientationchange', sync);
-    };
-  }, []);
-
   useEffect(() => {
     if (selectedId && !wardrobeProducts.some((product) => product.id === selectedId)) {
       setSelectedId(null);
@@ -232,6 +207,16 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
         {!show3D && (
           <div className="h-full overflow-y-auto pb-6 pt-24 sm:pt-28">
             <WardrobeGrid products={wardrobeProducts} />
+          </div>
+        )}
+
+        {show3D && !isLoading && wardrobeProducts.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
+            <div className="border border-[#c9bda9] bg-[#fbf8f1]/92 px-5 py-4 text-center shadow-[0_18px_50px_rgba(60,48,34,0.14)] backdrop-blur-sm">
+              <p className="text-[9px] font-semibold uppercase tracking-[0.28em] text-[#9a876c]">Trevori Atelier</p>
+              <p className="mt-1 font-serif text-base text-[#2b251e] sm:text-lg">The wardrobe is being dressed</p>
+              <p className="mt-1 text-[11px] text-[#7b7061]">New pieces arrive with the next collection sync.</p>
+            </div>
           </div>
         )}
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { ShoppingBag, ChevronDown, Menu, X, Search, Bookmark, User } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
@@ -26,6 +26,7 @@ export const Navbar: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<'men' | 'women' | 'accessories' | 'traditional' | 'collections' | null>(null);
   const dropdownTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -41,6 +42,32 @@ export const Navbar: React.FC = () => {
     setMobileMenuOpen(false);
     setOpenDropdown(null);
   }, [location.pathname]);
+
+  // Publish the live header height so full-screen sections can size themselves
+  // to exactly one viewport beneath it (the header gains a search row on mobile).
+  useLayoutEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+
+    const sync = () => {
+      const height = Math.round(el.getBoundingClientRect().height);
+      if (height > 0) {
+        document.documentElement.style.setProperty('--trevori-nav-h', `${height}px`);
+      }
+    };
+
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    window.addEventListener('resize', sync);
+    window.addEventListener('orientationchange', sync);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('orientationchange', sync);
+    };
+  }, []);
 
   const handleMouseEnter = (menu: 'men' | 'women' | 'accessories' | 'traditional' | 'collections') => {
     if (dropdownTimeoutRef.current) {
@@ -93,6 +120,7 @@ export const Navbar: React.FC = () => {
 
   return (
     <header
+      ref={headerRef}
       className={`sticky top-0 z-50 w-full transition-all duration-300 font-sans ${
         isScrolled
           ? 'bg-[#F4F1EA]/95 backdrop-blur-md border-b border-[#DDD8CE] shadow-sm'
