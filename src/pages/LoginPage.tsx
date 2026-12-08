@@ -2,15 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
 import { Eye, EyeOff, CheckCircle2, ShieldAlert } from 'lucide-react';
-import { shopifyCustomerAccessTokenCreate } from '../services/shopify';
 import { LuxurySnowfall } from '../components/LuxurySnowfall';
 import { AuthEditorialPanel } from '../components/auth/AuthEditorialPanel';
-import {
-  registerUser,
-  authenticateUser,
-  registerOrLoginGoogleUser,
-  findUserByEmail,
-} from '../services/authDatabase';
+import { authApi, ApiError } from '../services/authClient';
 
 interface LoginPageProps {
   initialMode?: 'login' | 'signup';
@@ -58,40 +52,32 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       const accessToken = hashParams.get('access_token');
       if (accessToken) {
         setIsLoading(true);
-        fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        })
-          .then((res) => res.json())
-          .then((profile) => {
-            if (profile && profile.email) {
-              const { user: gUser } = registerOrLoginGoogleUser({
-                email: profile.email,
-                name: profile.name,
-                picture: profile.picture,
-              });
-
-              login({
-                name: gUser.name,
-                email: gUser.email,
-                picture: gUser.picture,
-                phone: gUser.phone,
-                tier: gUser.tier,
-                creditsINR: gUser.creditsINR,
-                points: gUser.points,
-                authProvider: 'google',
-              });
-              window.history.replaceState(null, '', window.location.pathname);
-              setIsLoading(false);
-              setSuccess(true);
-              setTimeout(() => {
-                navigate('/account');
-              }, 400);
-            }
+        authApi
+          .google(accessToken)
+          .then((gUser) => {
+            login({
+              id: gUser.id,
+              name: gUser.name,
+              email: gUser.email,
+              picture: gUser.picture,
+              phone: gUser.phone,
+              tier: gUser.tier,
+              creditsINR: gUser.creditsINR,
+              points: gUser.points,
+              joinedDate: gUser.joinedDate,
+              authProvider: 'google',
+            });
+            window.history.replaceState(null, '', window.location.pathname);
+            setIsLoading(false);
+            setSuccess(true);
+            setTimeout(() => {
+              navigate('/account');
+            }, 400);
           })
           .catch((err) => {
-            console.error('Google profile fetch failed:', err);
+            console.error('Google sign-in failed:', err);
             setIsLoading(false);
-            setError('Could not verify Google authentication. Please try again.');
+            setError(err instanceof ApiError ? err.message : 'Could not verify Google authentication. Please try again.');
           });
       }
     }
@@ -117,18 +103,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
           callback: async (tokenResponse: any) => {
             if (tokenResponse && tokenResponse.access_token) {
               try {
-                const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                  headers: { Authorization: `Bearer ${tokenResponse.access_token}` },
-                });
-                const profile = await res.json();
-                
-                const { user: gUser } = registerOrLoginGoogleUser({
-                  email: profile.email || 'customer@gmail.com',
-                  name: profile.name,
-                  picture: profile.picture,
-                });
+                const gUser = await authApi.google(tokenResponse.access_token);
 
                 login({
+                  id: gUser.id,
                   name: gUser.name,
                   email: gUser.email,
                   picture: gUser.picture,
@@ -136,6 +114,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                   tier: gUser.tier,
                   creditsINR: gUser.creditsINR,
                   points: gUser.points,
+                  joinedDate: gUser.joinedDate,
                   authProvider: 'google',
                 });
                 setIsLoading(false);
@@ -143,9 +122,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                 setTimeout(() => {
                   navigate('/account');
                 }, 400);
-              } catch {
+              } catch (err) {
                 setIsLoading(false);
-                setError('Could not read user profile from Google. Please try again.');
+                setError(err instanceof ApiError ? err.message : 'Could not read user profile from Google. Please try again.');
               }
             } else {
               setIsLoading(false);
@@ -177,7 +156,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     const cleanName = fullName.trim();
     const cleanEmail = identifier.trim().toLowerCase();
     const cleanPhone = phone.trim();
-    const cleanPassword = password.trim();
+    // Never trim passwords: what the customer types is what gets hashed.
+    const cleanPassword = password;
 
     if (!cleanName || cleanName.length < 2) {
       setError('Please provide your full legal name.');
@@ -191,11 +171,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       setError('Please provide a valid email address.');
       return;
     }
-    if (!cleanPassword || cleanPassword.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    if (!cleanPassword || cleanPassword.length < 8) {
+      setError('Password must be at least 8 characters long.');
       return;
     }
-    if (cleanPassword !== confirmPassword.trim()) {
+    if (!/[A-Za-z]/.test(cleanPassword) || !/[0-9]/.test(cleanPassword)) {
+      setError('Password must include at least one letter and one number.');
+      return;
+    }
+    if (cleanPassword !== confirmPassword) {
       setError('Passwords do not match. Please verify your password.');
       return;
     }
@@ -203,35 +187,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     setIsLoading(true);
 
     try {
-      const reg = registerUser({
+      const newUser = await authApi.register({
         name: cleanName,
         email: cleanEmail,
         phone: cleanPhone,
         password: cleanPassword,
       });
 
-      if (!reg.success || !reg.user) {
-        setIsLoading(false);
-        setError(reg.error || 'Registration failed. Please check your details.');
-        return;
-      }
-
-      // Attempt Shopify Customer creation in background if reachable
-      try {
-        await shopifyCustomerAccessTokenCreate(cleanEmail, cleanPassword);
-      } catch {
-        // Local Atelier registration is primary
-      }
-
-      // Log in immediately
       login({
-        name: reg.user.name,
-        email: reg.user.email,
-        phone: reg.user.phone,
-        tier: reg.user.tier,
-        creditsINR: reg.user.creditsINR,
-        points: reg.user.points,
-        joinedDate: reg.user.joinedDate,
+        id: newUser.id,
+        name: newUser.name,
+        email: newUser.email,
+        phone: newUser.phone,
+        tier: newUser.tier,
+        creditsINR: newUser.creditsINR,
+        points: newUser.points,
+        joinedDate: newUser.joinedDate,
         authProvider: 'email',
       });
 
@@ -240,9 +211,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       setTimeout(() => {
         navigate('/account');
       }, 500);
-    } catch {
+    } catch (err) {
       setIsLoading(false);
-      setError('Registration failed. Please check your details.');
+      setError(err instanceof ApiError ? err.message : 'Registration failed. Please check your details.');
     }
   };
 
@@ -252,7 +223,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     setError('');
 
     const cleanInput = identifier.trim().toLowerCase();
-    const cleanPassword = password.trim();
+    // Never trim passwords: what the customer types is what gets hashed.
+    const cleanPassword = password;
 
     if (!cleanInput) {
       setError('Please provide your registered email address.');
@@ -266,30 +238,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     setIsLoading(true);
 
     try {
-      const auth = authenticateUser(cleanInput, cleanPassword);
-
-      if (!auth.success || !auth.user) {
-        setIsLoading(false);
-        setError(auth.error || 'Access Denied: Invalid credentials.');
-        return;
-      }
-
-      // Attempt Shopify sync in background if reachable
-      try {
-        await shopifyCustomerAccessTokenCreate(auth.user.email, cleanPassword);
-      } catch {
-        // Vault authenticated
-      }
+      const authUser = await authApi.login(cleanInput, cleanPassword);
 
       login({
-        name: auth.user.name,
-        email: auth.user.email,
-        phone: auth.user.phone,
-        tier: auth.user.tier,
-        creditsINR: auth.user.creditsINR,
-        points: auth.user.points,
-        joinedDate: auth.user.joinedDate,
-        authProvider: auth.user.authProvider,
+        id: authUser.id,
+        name: authUser.name,
+        email: authUser.email,
+        phone: authUser.phone,
+        tier: authUser.tier,
+        creditsINR: authUser.creditsINR,
+        points: authUser.points,
+        joinedDate: authUser.joinedDate,
+        authProvider: authUser.authProvider,
       });
 
       setIsLoading(false);
@@ -297,9 +257,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       setTimeout(() => {
         navigate('/account');
       }, 400);
-    } catch {
+    } catch (err) {
       setIsLoading(false);
-      setError('Authentication system error. Please retry.');
+      setError(err instanceof ApiError ? err.message : 'Authentication system error. Please retry.');
     }
   };
 
@@ -310,12 +270,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       setError('Please enter your registered email address in the field above.');
       return;
     }
-    const registeredUser = findUserByEmail(cleanInput);
-    if (!registeredUser) {
-      setError(`No Trevori account found for "${cleanInput}". Please check spelling or create an account.`);
-      return;
-    }
-    alert(`Trevori Security: A password reset verification notice has been sent to ${registeredUser.email}.`);
+
+    // Never reveal whether an address is registered.
+    alert(
+      'If an account exists for this address, the Atelier concierge will send password reset instructions. For urgent help, contact trevorishopping@gmail.com.'
+    );
   };
 
   return (
@@ -427,7 +386,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Set Password (min. 6 characters)"
+                    placeholder="Set Password (min. 8, letters + numbers)"
                     className="w-full px-4 py-2.5 bg-[#FBFBFB] border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:border-black focus:bg-white transition-colors pr-10"
                   />
                   <button

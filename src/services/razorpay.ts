@@ -26,6 +26,7 @@ export interface RazorpayCheckoutOptions {
 
 export interface RazorpayPaymentResult {
   orderId: string;
+  publicOrderId?: string | null;
   paymentId: string;
   amountINR: number;
 }
@@ -125,21 +126,29 @@ export async function startRazorpayCheckout({
     throw new RazorpayCheckoutError('Your order total is not payable. Please review your bag.');
   }
 
-  const order = await postJson<{ orderId: string; amount: number; currency: string; keyId: string }>(
-    '/api/razorpay/create-order',
-    {
-      amountINR: totals.totalINR,
-      currency: 'INR',
-      receipt: buildReceipt(),
-      notes: {
-        ...notes,
-        coupon: coupon?.code || '',
-        itemCount: String(items.reduce((count, item) => count + item.quantity, 0)),
-        subtotalINR: String(totals.subtotalINR),
-        shippingINR: String(totals.shippingINR),
-      },
-    }
-  );
+  const order = await postJson<{
+    orderId: string;
+    publicOrderId: string | null;
+    amount: number;
+    currency: string;
+    keyId: string;
+  }>('/api/razorpay/create-order', {
+    // The server recomputes these totals from the line items and coupon; the
+    // amount is sent only so mismatches are visible in logs.
+    amountINR: totals.totalINR,
+    currency: 'INR',
+    receipt: buildReceipt(),
+    items,
+    couponCode: coupon?.code || '',
+    customer,
+    notes: {
+      ...notes,
+      coupon: coupon?.code || '',
+      itemCount: String(items.reduce((count, item) => count + item.quantity, 0)),
+      subtotalINR: String(totals.subtotalINR),
+      shippingINR: String(totals.shippingINR),
+    },
+  });
 
   await loadRazorpayScript();
 
@@ -196,14 +205,16 @@ export async function startRazorpayCheckout({
         razorpay_signature: string;
       }) => {
         try {
-          const verification = await postJson<{ verified: boolean; orderId: string; paymentId: string }>(
-            '/api/razorpay/verify',
-            {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            }
-          );
+          const verification = await postJson<{
+            verified: boolean;
+            orderId: string;
+            paymentId: string;
+            publicOrderId?: string | null;
+          }>('/api/razorpay/verify', {
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature,
+          });
 
           if (!verification.verified) {
             throw new RazorpayCheckoutError(
@@ -214,6 +225,7 @@ export async function startRazorpayCheckout({
 
           succeed({
             orderId: verification.orderId,
+            publicOrderId: verification.publicOrderId || order.publicOrderId,
             paymentId: verification.paymentId,
             amountINR: order.amount / 100,
           });

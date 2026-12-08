@@ -88,7 +88,7 @@ export const CartPage: React.FC = () => {
 
       clearCart();
       navigate(
-        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}`
+        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}`
       );
     } catch (err: any) {
       if (err?.code !== 'PAYMENT_CANCELLED') {

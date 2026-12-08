@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
 import {
@@ -29,6 +29,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
+import { authApi } from '../services/authClient';
 
 type DashboardTab =
   | 'overview'
@@ -45,8 +46,8 @@ export const DashboardPage: React.FC = () => {
   const {
     user,
     isLoggedIn,
-    login,
     logout,
+    updateProfile,
     wishlist,
     products,
     formatPrice,
@@ -72,6 +73,16 @@ export const DashboardPage: React.FC = () => {
     birthday: '1998-05-14',
   });
   const [personalSaved, setPersonalSaved] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    setPersonalInfo((previous) => ({
+      ...previous,
+      name: user.name || previous.name,
+      email: user.email || previous.email,
+      phone: user.phone || previous.phone,
+    }));
+  }, [user?.email, user?.name, user?.phone]);
 
   // Saved Addresses State
   const [addresses, setAddresses] = useState([
@@ -133,7 +144,6 @@ export const DashboardPage: React.FC = () => {
     newPassword: '',
     confirmPassword: '',
   });
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(true);
   const [securitySaved, setSecuritySaved] = useState(false);
 
   // Wishlisted product objects
@@ -173,15 +183,18 @@ export const DashboardPage: React.FC = () => {
     }, 1200);
   };
 
-  const handleSavePersonalInfo = (e: React.FormEvent) => {
+  const handleSavePersonalInfo = async (e: React.FormEvent) => {
     e.preventDefault();
-    login({
-      name: personalInfo.name,
-      email: personalInfo.email,
-      phone: personalInfo.phone,
-    });
-    setPersonalSaved(true);
-    setTimeout(() => setPersonalSaved(false), 2500);
+    try {
+      await updateProfile({
+        name: personalInfo.name,
+        phone: personalInfo.phone,
+      });
+      setPersonalSaved(true);
+      setTimeout(() => setPersonalSaved(false), 2500);
+    } catch (err: any) {
+      alert(err?.message || 'Could not save your details. Please try again.');
+    }
   };
 
   const handleAddAddress = (e: React.FormEvent) => {
@@ -243,35 +256,35 @@ export const DashboardPage: React.FC = () => {
     setEditingAddressId(null);
   };
 
-  const handleSaveSecurity = (e: React.FormEvent) => {
+  const handleSaveSecurity = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passwordForm.newPassword) {
-      if (passwordForm.newPassword.length < 6) {
-        alert('New password must be at least 6 characters long.');
-        return;
-      }
-      if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-        alert('New passwords do not match.');
-        return;
-      }
-      // Update in registered users database
-      try {
-        const raw = localStorage.getItem('trevori_registered_users');
-        if (raw) {
-          const accounts = JSON.parse(raw);
-          const idx = accounts.findIndex((a: any) => a.email?.toLowerCase() === user?.email?.toLowerCase());
-          if (idx !== -1) {
-            accounts[idx].password = passwordForm.newPassword;
-            localStorage.setItem('trevori_registered_users', JSON.stringify(accounts));
-          }
-        }
-      } catch (err) {
-        console.error('Failed to update password in database:', err);
-      }
+    if (!passwordForm.newPassword) return;
+
+    if (passwordForm.newPassword.length < 8) {
+      alert('New password must be at least 8 characters long.');
+      return;
     }
-    setSecuritySaved(true);
-    setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-    setTimeout(() => setSecuritySaved(false), 2500);
+    if (!/[A-Za-z]/.test(passwordForm.newPassword) || !/[0-9]/.test(passwordForm.newPassword)) {
+      alert('New password must include at least one letter and one number.');
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      alert('New passwords do not match.');
+      return;
+    }
+    if (!passwordForm.currentPassword) {
+      alert('Enter your current password to change it.');
+      return;
+    }
+
+    try {
+      await authApi.changePassword(passwordForm.currentPassword, passwordForm.newPassword);
+      setSecuritySaved(true);
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setTimeout(() => setSecuritySaved(false), 2500);
+    } catch (err: any) {
+      alert(err?.message || 'Could not update your password. Please try again.');
+    }
   };
 
   // If not logged in, show elegant login prompt
@@ -296,21 +309,12 @@ export const DashboardPage: React.FC = () => {
             >
               Sign In to Your Account
             </Link>
-
-            <button
-              onClick={() => {
-                login({
-                  name: 'PRANAV AVADHANULA',
-                  email: 'pranav@trevori.com',
-                  tier: 'Noir Member',
-                  creditsINR: 1500,
-                  points: 4800,
-                });
-              }}
-              className="w-full py-3 bg-[#F4F1EA] text-[#171717] border border-[#DDD8CE] hover:border-[#171717] text-xs uppercase tracking-[0.15em] font-medium transition-colors cursor-pointer"
+            <Link
+              to="/signup"
+              className="w-full block py-3 bg-[#F4F1EA] text-[#171717] border border-[#DDD8CE] hover:border-[#171717] text-xs uppercase tracking-[0.15em] font-medium transition-colors"
             >
-              1-Click Instant Demo Access
-            </button>
+              Create an Account
+            </Link>
           </div>
         </div>
       </div>
@@ -635,8 +639,9 @@ export const DashboardPage: React.FC = () => {
                       <input
                         type="email"
                         value={personalInfo.email}
-                        onChange={(e) => setPersonalInfo({ ...personalInfo, email: e.target.value })}
-                        className="w-full px-4 py-2.5 bg-white border border-[#DDD8CE] text-xs text-[#171717] focus:outline-none focus:border-[#171717] focus:ring-1 focus:ring-[#171717] transition-all rounded-sm"
+                        readOnly
+                        title="Contact the Atelier concierge to change your login email."
+                        className="w-full px-4 py-2.5 bg-[#FAF8F5] border border-[#DDD8CE] text-xs text-[#706B64] cursor-not-allowed rounded-sm"
                       />
                     </div>
                   </div>
@@ -1184,7 +1189,7 @@ export const DashboardPage: React.FC = () => {
                 <div>
                   <h2 className="font-serif text-2xl text-[#171717] mb-1">Account Security</h2>
                   <p className="text-xs text-[#706B64] font-light">
-                    Manage authentication credentials, two-factor authentication, and Shopify token security.
+                    Change your password. Sessions are protected with HttpOnly cookies and server-side rate limiting.
                   </p>
                 </div>
 
@@ -1235,24 +1240,6 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="pt-4 border-t border-[#DDD8CE] flex items-center justify-between">
-                    <div>
-                      <div className="text-xs font-semibold text-[#171717]">Two-Factor Authentication (2FA)</div>
-                      <div className="text-[11px] text-[#706B64]">Authenticate via SMS or Authenticator App on new devices.</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setTwoFactorEnabled(!twoFactorEnabled)}
-                      className={`px-3 py-1 text-xs uppercase tracking-wider font-semibold border ${
-                        twoFactorEnabled
-                          ? 'bg-[#171717] text-white border-[#171717]'
-                          : 'bg-[#FFFFFF] text-[#706B64] border-[#DDD8CE]'
-                      }`}
-                    >
-                      {twoFactorEnabled ? 'Enabled' : 'Disabled'}
-                    </button>
-                  </div>
-
                   <div className="pt-2 flex justify-end">
                     <button
                       type="submit"
@@ -1263,14 +1250,15 @@ export const DashboardPage: React.FC = () => {
                   </div>
                 </form>
 
-                {/* Shopify API Authentication Status */}
+                {/* Account vault status */}
                 <div className="pt-4 border-t border-[#DDD8CE] text-xs space-y-1">
                   <div className="font-semibold text-[#171717] flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-[#B9AA96]" />
-                    <span>Shopify Customer Account Architecture Active</span>
+                    <span>TREVORI Secure Account Vault Active</span>
                   </div>
                   <p className="text-[#706B64] text-[11px] leading-relaxed">
-                    Customer records, cart checkouts, and address records are cryptographically secured and synchronized with Shopify Storefront API Customer protocols.
+                    Passwords are hashed with scrypt on the server. Session tokens are stored hashed in Postgres
+                    and delivered as HttpOnly, SameSite=Strict cookies — never in browser storage.
                   </p>
                 </div>
               </div>

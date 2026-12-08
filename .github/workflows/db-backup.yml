@@ -1,0 +1,55 @@
+name: Database backup
+
+on:
+  schedule:
+    # Daily at 02:00 UTC. Adjust to a quiet hour for your store.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for DATABASE_URL
+        if: ${{ secrets.DATABASE_URL == '' }}
+        run: |
+          echo "::warning::DATABASE_URL repository secret is not set. Skipping backup."
+          echo "Add it under Settings -> Secrets and variables -> Actions."
+
+      - uses: actions/checkout@v4
+        if: ${{ secrets.DATABASE_URL != '' }}
+
+      - name: Install PostgreSQL 17 client
+        if: ${{ secrets.DATABASE_URL != '' }}
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17
+
+      - name: Dump database
+        if: ${{ secrets.DATABASE_URL != '' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          mkdir -p backups
+          pg_dump "$DATABASE_URL" \
+            --no-owner \
+            --no-privileges \
+            --format=custom \
+            --file="backups/trevori-$(date -u +%Y%m%d-%H%M%S).dump"
+
+      - name: Upload backup artifact
+        if: ${{ secrets.DATABASE_URL != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trevori-db-backup-${{ github.run_id }}
+          path: backups/
+          retention-days: 30
+          if-no-files-found: error

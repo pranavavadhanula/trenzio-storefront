@@ -1,27 +1,12 @@
-import { createRazorpayOrder } from '../../server/razorpay.mjs';
+import { handleApiRequest } from '../../server/apiRouter.mjs';
 
 /**
  * POST /api/razorpay/create-order
- * Creates a Razorpay order server-side so the key secret never reaches the browser.
+ * Creates a Razorpay order server-side and persists a pending order row.
  */
 export default async function handler(req: any, res: any) {
-  if (req.method !== 'POST') {
+  const handled = await handleApiRequest(req, res);
+  if (!handled) {
     res.status(405).json({ error: 'Method not allowed' });
-    return;
-  }
-
-  try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-
-    const order = await createRazorpayOrder({
-      amountINR: body.amountINR,
-      currency: 'INR',
-      receipt: body.receipt,
-      notes: body.notes,
-    });
-
-    res.status(200).json(order);
-  } catch (err: any) {
-    res.status(err?.status || 500).json({ error: err?.message || 'Unable to create Razorpay order.' });
   }
 }

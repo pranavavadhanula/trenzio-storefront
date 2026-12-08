@@ -75,7 +75,74 @@ Endpoints live in `server/razorpay.mjs` and are exposed through:
 
 `RAZORPAY_KEY_SECRET` is server-only. Never prefix it with `VITE_` — that would ship it to the browser.
 
-> **Security note:** the cart lives client-side, so the order amount is calculated in the browser before `/api/razorpay/create-order`. The server enforces sane limits but cannot prove the amount matches the catalog. Before scaling, recompute prices from Shopify's Storefront/Admin API on the server (and move coupon/shipping rules server-side) so a tampered client cannot lower the payable amount.
+> **Security note:** the server now recomputes coupons, shipping and the payable total from the submitted line items (`server/pricing.mjs`), so the browser cannot change the coupon or shipping maths. Unit prices are still supplied by the catalog client; before scaling, resolve each `productId` against Shopify/Printrove on the server as well.
+
+---
+
+## Accounts, Orders, Admin & Backups
+
+Customer accounts, sessions and orders live in **Postgres**. The browser never stores passwords or session tokens.
+
+### 1. Create the database
+
+Use [Neon](https://neon.tech), [Supabase](https://supabase.com), or any hosted Postgres. Copy the pooled connection string into `DATABASE_URL`. Tables are created automatically on first request:
+
+| Table | Purpose |
+| --- | --- |
+| `users` | Customer profiles and scrypt password hashes |
+| `sessions` | Hashed session tokens, role (`customer` / `admin`), expiry |
+| `orders` | Every Razorpay order: pending, paid, fulfilment status, tracking |
+| `rate_limits` | Login/registration throttling shared across serverless instances |
+| `backups` | In-database snapshots (latest 14 kept) |
+
+### 2. Configure the owner console
+
+Add these server-only variables locally and in Vercel:
+
+```env
+DATABASE_URL="postgresql://..."
+ADMIN_EMAIL="you@yourdomain.com"
+ADMIN_PASSWORD="a long unique password"
+CRON_SECRET="a long random string"
+```
+
+The owner console is at **`/admin`**. It is not linked from the storefront, is excluded from search engines, and every admin API rejects requests without an owner session cookie. There are no hardcoded passkeys or client-side bypasses.
+
+Owner capabilities:
+- Live order feed (pending → paid → processing → dispatched → delivered), tracking numbers, shipping address, private notes.
+- Registered customer list (never password hashes).
+- Catalog and Printrove artwork/sync.
+- Manual database snapshots and a JSON export.
+
+### 3. How authentication works
+
+- Passwords are hashed with **scrypt** (per-user salt) in `server/auth.mjs`.
+- Login/registration are rate-limited in Postgres by IP and email.
+- Sessions are random 256-bit tokens stored **hashed** in Postgres and delivered as `HttpOnly`, `SameSite=Strict`, `Secure` cookies.
+- Password changes require the current password and revoke every other session.
+- Admin login compares `ADMIN_EMAIL` / `ADMIN_PASSWORD` from the environment with a timing-safe comparison.
+- Cross-site state-changing requests are rejected (origin check + SameSite cookies).
+
+### 4. Orders
+
+`POST /api/razorpay/create-order` now:
+1. validates the line items,
+2. recomputes coupon/shipping/total on the server,
+3. creates the Razorpay order,
+4. inserts a `pending` row in `orders` (with the logged-in customer when available).
+
+`POST /api/razorpay/verify` checks the HMAC signature and marks the row `paid`. The customer sees the human-readable `TRV-...` order id on `/order-confirmed`.
+
+### 5. Backups
+
+Three layers are available:
+1. **Provider PITR** — enable point-in-time restore in Neon/Supabase (recommended).
+2. **Vercel Cron** — `vercel.json` calls `GET /api/cron/backup` daily at 03:00 UTC, protected by `CRON_SECRET`. It writes a snapshot to the `backups` table.
+3. **Off-site pg_dump** — `.github/workflows/db-backup.yml` runs daily (and on demand) and uploads a custom-format dump as a GitHub Actions artifact. Add `DATABASE_URL` under **GitHub → Settings → Secrets and variables → Actions**.
+
+You can also create a snapshot or download a JSON export from **Admin → Data & settings**.
+
+> **Rotate the Printrove token.** An earlier revision committed a live Printrove JWT to `server/printrove.mjs`. It has been removed from the code, but rotate it in the Printrove dashboard and update `PRINTROVE_API_TOKEN` in Vercel.
 
 ---
 

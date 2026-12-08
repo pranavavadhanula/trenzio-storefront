@@ -3,7 +3,9 @@
  * Manages fetching products, mockups, designs, and orders from Printrove API
  */
 
-const DEFAULT_PRINTROVE_TOKEN = process.env.PRINTROVE_API_TOKEN || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6MTAwMTAwMTk0MCwiZW1haWwiOiJwcmFuYXYuYXZhZGhhbnVsYUBnbWFpbC5jb20iLCJyb2xlIjoibWVyY2hhbnQiLCJ0eXBlIjoibWVyY2hhbnQiLCJtZXJjaGFudElkIjozMDE5MTgsInBhbmVsIjoibWVyY2hhbnQiLCJpc1ByaW1hcnkiOnRydWUsInBlcm1pc3Npb25zIjpbXSwiaWF0IjoxNzk1NzMwNTY0LCJleHAiOjE4MjcyNjY1NjR9.J856s5tWIQG1GDERdTAfCcuf-oag6dlHMgb2NaGjg7s';
+// Tokens must come from the environment. A token was previously committed to
+// this repository and should be rotated in the Printrove dashboard.
+const DEFAULT_PRINTROVE_TOKEN = process.env.PRINTROVE_API_TOKEN || '';
 const PRINTROVE_BASE_URL = 'https://api.printrove.com/api/external';
 
 let cachedProducts = null;

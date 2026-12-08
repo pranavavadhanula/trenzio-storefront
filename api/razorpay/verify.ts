@@ -1,35 +1,12 @@
-import { verifyRazorpayPaymentSignature } from '../../server/razorpay.mjs';
+import { handleApiRequest } from '../../server/apiRouter.mjs';
 
 /**
  * POST /api/razorpay/verify
- * Verifies the payment signature returned by Razorpay checkout.
+ * Verifies the payment signature and marks the stored order as paid.
  */
 export default async function handler(req: any, res: any) {
-  if (req.method !== 'POST') {
+  const handled = await handleApiRequest(req, res);
+  if (!handled) {
     res.status(405).json({ error: 'Method not allowed' });
-    return;
-  }
-
-  try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-
-    const verified = verifyRazorpayPaymentSignature({
-      orderId: body.razorpay_order_id,
-      paymentId: body.razorpay_payment_id,
-      signature: body.razorpay_signature,
-    });
-
-    if (!verified) {
-      res.status(422).json({ verified: false, error: 'Payment signature verification failed.' });
-      return;
-    }
-
-    res.status(200).json({
-      verified: true,
-      orderId: body.razorpay_order_id,
-      paymentId: body.razorpay_payment_id,
-    });
-  } catch (err: any) {
-    res.status(err?.status || 500).json({ verified: false, error: err?.message || 'Payment verification failed.' });
   }
 }

@@ -22,12 +22,17 @@ import { VirtualTryOnPage } from './pages/VirtualTryOnPage';
 import { LoginPage } from './pages/LoginPage';
 import { SignUpPage } from './pages/SignUpPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AIStylistPage } from './pages/AIStylistPage';
+import { authApi } from './services/authClient';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 
 // Trevori AI Personal Stylist Floating Widget
 import { TrevoriAIWidget } from './components/ai/TrevoriAIWidget';
+
+// The owner console is code-split so customer bundles never eagerly load it.
+const AdminDashboardPage = React.lazy(() =>
+  import('./pages/AdminDashboardPage').then((module) => ({ default: module.AdminDashboardPage }))
+);
 
 // Automatically scrolls to top whenever a new link/page is navigated to
 function ScrollToTop() {
@@ -52,24 +57,23 @@ function MainStorefront() {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
       const accessToken = hashParams.get('access_token');
       if (accessToken) {
-        fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        })
-          .then((res) => res.json())
+        authApi
+          .google(accessToken)
           .then((profile) => {
-            if (profile && profile.email) {
-              login({
-                name: profile.name ? profile.name.toUpperCase() : 'GOOGLE MEMBER',
-                email: profile.email,
-                picture: profile.picture,
-                tier: 'Noir Member',
-                creditsINR: 1500,
-                points: 4800,
-                authProvider: 'google',
-              });
-              window.history.replaceState(null, '', window.location.pathname);
-              navigate('/account');
-            }
+            login({
+              id: profile.id,
+              name: profile.name,
+              email: profile.email,
+              picture: profile.picture,
+              phone: profile.phone,
+              tier: profile.tier,
+              creditsINR: profile.creditsINR,
+              points: profile.points,
+              joinedDate: profile.joinedDate,
+              authProvider: 'google',
+            });
+            window.history.replaceState(null, '', window.location.pathname);
+            navigate('/account');
           })
           .catch((err) => {
             console.error('Google token callback failed:', err);
@@ -87,6 +91,7 @@ function MainStorefront() {
 
       {/* Main Multi-Page Routed Content */}
       <main className="flex-1 w-full max-w-full bg-[#F4F1EA]">
+        <React.Suspense fallback={<div className="min-h-[60vh]" />}>
         <Routes>
           {/* Home Page: 12-Section Editorial Homepage */}
           <Route path="/" element={<HomePage />} />
@@ -136,6 +141,7 @@ function MainStorefront() {
           {/* Fallback Catch-All */}
           <Route path="*" element={<HomePage />} />
         </Routes>
+        </React.Suspense>
       </main>
 
       {/* 12. Premium Footer */}

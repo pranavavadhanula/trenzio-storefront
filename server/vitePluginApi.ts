@@ -10,6 +10,7 @@ import {
   fetchPrintroveStoreProducts,
   fetchPrintroveDesigns,
 } from './printrove.mjs';
+import { handleApiRequest as handleSharedApiRequest } from './apiRouter.mjs';
 
 // Simple in-memory token bucket rate limiter
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
@@ -60,6 +61,19 @@ export function trevoriApiPlugin(apiKey?: string): Plugin {
 
     if (!url?.startsWith('/api/')) {
       return next();
+    }
+
+    // Auth, admin, orders, Printrove and backup routes are handled by the
+    // shared router (same implementation used by Vercel functions).
+    try {
+      const handled = await handleSharedApiRequest(req, res);
+      if (handled) return;
+    } catch (err: any) {
+      console.error('[API Router Error]', err);
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'Internal Server Error' }));
+      return;
     }
 
     const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';

@@ -4,6 +4,7 @@ import { CURRENCIES } from '../data/products';
 import { fetchShopifyProducts } from '../services/shopify';
 import { fetchPrintroveProducts, syncPrintroveCatalog } from '../services/printrove';
 import { setAICatalog } from '../services/aiEngine';
+import { authApi, AuthUser } from '../services/authClient';
 
 interface ShopContextType {
   products: Product[];
@@ -56,11 +57,15 @@ interface ShopContextType {
   // Customer Account & Authentication
   user: UserProfile | null;
   isLoggedIn: boolean;
-  login: (data?: Partial<UserProfile>) => void;
-  logout: () => void;
+  isAuthLoading: boolean;
+  login: (data: Partial<UserProfile>) => void;
+  logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+  updateProfile: (data: { name: string; phone?: string }) => Promise<UserProfile>;
 }
 
 export interface UserProfile {
+  id?: string;
   name: string;
   email: string;
   phone?: string;
@@ -70,6 +75,23 @@ export interface UserProfile {
   joinedDate: string;
   picture?: string;
   authProvider?: 'google' | 'apple' | 'facebook' | 'email' | 'phone';
+  role?: 'customer' | 'admin';
+}
+
+function toProfile(user: AuthUser): UserProfile {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    tier: user.tier,
+    points: user.points,
+    creditsINR: user.creditsINR,
+    joinedDate: user.joinedDate,
+    picture: user.picture,
+    authProvider: user.authProvider,
+    role: user.role,
+  };
 }
 
 const ShopContext = createContext<ShopContextType | undefined>(undefined);
@@ -99,32 +121,59 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedGender, setSelectedGender] = useState<string>('All');
 
-  // Customer authentication state
-  const [user, setUser] = useState<UserProfile | null>(() => {
-    const saved = localStorage.getItem('trevori_user');
-    return saved ? JSON.parse(saved) : null;
-  });
+  // Customer authentication state.
+  // The session itself is an HttpOnly cookie; only the public profile lives in
+  // React state. Nothing sensitive is written to localStorage.
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
 
-  const login = (data?: Partial<UserProfile>) => {
+  const login = (data: Partial<UserProfile>) => {
     const newUser: UserProfile = {
-      name: data?.name || (data?.email ? data.email.split('@')[0].toUpperCase() : 'VIP Member'),
-      email: data?.email || 'member@trevori.com',
-      phone: data?.phone || '+91 98765 43210',
-      tier: data?.tier || 'VIP Noir Member',
-      points: data?.points ?? 4200,
-      creditsINR: data?.creditsINR ?? 1200,
-      joinedDate: data?.joinedDate || 'November 2026',
-      picture: data?.picture,
-      authProvider: data?.authProvider || (data?.email?.includes('@gmail.com') ? 'google' : 'email'),
+      id: data.id,
+      name: data.name || (data.email ? data.email.split('@')[0].toUpperCase() : 'VIP Member'),
+      email: data.email || '',
+      phone: data.phone || '',
+      tier: data.tier || 'Noir Member',
+      points: data.points ?? 0,
+      creditsINR: data.creditsINR ?? 0,
+      joinedDate: data.joinedDate || '',
+      picture: data.picture,
+      authProvider: data.authProvider || 'email',
+      role: data.role || 'customer',
     };
     setUser(newUser);
-    localStorage.setItem('trevori_user', JSON.stringify(newUser));
   };
 
-  const logout = () => {
+  const logout = async () => {
+    try {
+      await authApi.logout();
+    } catch {
+      // Clear local state even if the network call fails.
+    }
     setUser(null);
-    localStorage.removeItem('trevori_user');
   };
+
+  const refreshSession = async () => {
+    try {
+      const sessionUser = await authApi.me();
+      setUser(sessionUser ? toProfile(sessionUser) : null);
+    } catch {
+      setUser(null);
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const updateProfile = async (data: { name: string; phone?: string }): Promise<UserProfile> => {
+    const updated = await authApi.updateProfile(data);
+    const profile = toProfile(updated);
+    setUser(profile);
+    return profile;
+  };
+
+  useEffect(() => {
+    refreshSession();
+  }, []);
 
   const [isSyncingPrintrove, setIsSyncingPrintrove] = useState(false);
 
@@ -312,8 +361,11 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSelectedGender,
         user,
         isLoggedIn: !!user,
+        isAuthLoading,
         login,
         logout,
+        refreshSession,
+        updateProfile,
       }}
     >
       {children}
