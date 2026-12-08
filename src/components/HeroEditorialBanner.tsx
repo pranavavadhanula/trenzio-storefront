@@ -32,14 +32,6 @@ export const HeroEditorialBanner: React.FC = () => {
                 <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
               </Link>
 
-              <Link
-                to="/#wardrobe"
-                className="w-full sm:w-auto px-6 sm:px-8 py-3.5 sm:py-4 bg-[#C9B79C] text-[#171717] hover:bg-[#DDD8CE] font-medium text-xs sm:text-sm uppercase tracking-[0.2em] transition-all duration-300 flex items-center justify-center gap-2.5 shadow-sm group cursor-pointer"
-              >
-                <span>Enter 3D Wardrobe</span>
-                <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-              </Link>
-
               <a
                 href="#lookbook"
                 className="w-full sm:w-auto px-6 sm:px-8 py-3.5 sm:py-4 bg-transparent border border-white/70 text-white hover:bg-white hover:text-[#171717] font-medium text-xs sm:text-sm uppercase tracking-[0.2em] backdrop-blur-sm transition-all duration-300 cursor-pointer flex items-center justify-center"
