@@ -1206,6 +1206,35 @@ export async function handleApiRequest(req, res) {
     if (path === '/api/admin/backups' && (method === 'GET' || method === 'POST')) return await route(handleBackups);
     if (path === '/api/admin/export' && method === 'GET') return await route(handleExport);
 
+    // ---- Shopify Storefront proxy ----
+    // The Storefront API does not allow browser calls from arbitrary origins
+    // (CORS), so the catalog is fetched same-origin through this route.
+    if (path === '/api/shopify/graphql' && method === 'POST') {
+      return await route(async (request, response) => {
+        const body = await readJsonBody(request);
+        if (!body || typeof body.query !== 'string') {
+          sendJson(response, 400, { errors: [{ message: 'Missing GraphQL query' }] });
+          return;
+        }
+        const domain = process.env.SHOPIFY_STORE_DOMAIN || '1wjf10-4s.myshopify.com';
+        const token = process.env.SHOPIFY_STOREFRONT_TOKEN || '45127a4713c0f23b7b46156d3bf06d6a';
+        const version = process.env.SHOPIFY_API_VERSION || '2024-07';
+        const upstream = await fetch(`https://${domain}/api/${version}/graphql.json`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Shopify-Storefront-Access-Token': token,
+          },
+          body: JSON.stringify({ query: body.query, variables: body.variables || {} }),
+        });
+        const text = await upstream.text();
+        response.statusCode = upstream.status;
+        response.setHeader('Content-Type', 'application/json');
+        response.setHeader('Cache-Control', 'no-store, max-age=0');
+        response.end(text);
+      });
+    }
+
     // ---- Printrove ----
     if (path === '/api/printrove/products' && method === 'GET') {
       return await route(async (_req, response) => {

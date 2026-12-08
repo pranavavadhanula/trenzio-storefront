@@ -24,7 +24,12 @@ type ShopifyGraphQLResponse<T> = {
 };
 
 /**
- * Executes a Storefront API GraphQL query
+ * Executes a Storefront API GraphQL query.
+ *
+ * Browser calls go through our own /api/shopify/graphql proxy because the
+ * Shopify Storefront API blocks cross-origin requests from the storefront
+ * domain. The direct call remains as a fallback for static previews where the
+ * API function is unavailable.
  */
 export async function shopifyFetch<T>(query: string, variables: Record<string, any> = {}): Promise<T | null> {
   const domain = SHOPIFY_CONFIG.storeDomain;
@@ -36,14 +41,16 @@ export async function shopifyFetch<T>(query: string, variables: Record<string, a
   }
 
   try {
-    const response = await fetch(`https://${domain}/api/${version}/graphql.json`, {
+    const response = await fetch('/api/shopify/graphql', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Shopify-Storefront-Access-Token': token,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables }),
     });
+
+    // The proxy is unavailable on static previews — fall back to Shopify directly.
+    if (response.status === 404 || response.status === 405) {
+      return await shopifyFetchDirect<T>(domain, token, version, query, variables);
+    }
 
     if (!response.ok) {
       console.warn(`[Shopify API] HTTP Error: ${response.status} ${response.statusText}`);
@@ -59,6 +66,32 @@ export async function shopifyFetch<T>(query: string, variables: Record<string, a
     return json.data || null;
   } catch (error) {
     console.warn('[Shopify API] Network error connecting to Shopify:', error);
+    return null;
+  }
+}
+
+async function shopifyFetchDirect<T>(
+  domain: string,
+  token: string,
+  version: string,
+  query: string,
+  variables: Record<string, any>,
+): Promise<T | null> {
+  try {
+    const response = await fetch(`https://${domain}/api/${version}/graphql.json`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Storefront-Access-Token': token,
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+
+    if (!response.ok) return null;
+    const json: ShopifyGraphQLResponse<T> = await response.json();
+    if (json.errors && json.errors.length > 0) return null;
+    return json.data || null;
+  } catch {
     return null;
   }
 }
