@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import {
@@ -30,6 +30,60 @@ const FALLBACK_COLORS = [
   '#b9a58d',
   '#9aa3a6',
 ];
+
+// The physical wardrobe is procedural, so its dimensions are known and can be
+// validated against the real geometry with a bounding-box measurement.
+// Doors pivot at ±1.68 and swing 1.75 rad, which takes them noticeably wider and
+// much further forward than the closed shell — the camera fit must allow for
+// that so nothing is clipped once the doors open.
+const DOOR_PIVOT_X = 1.68;
+const DOOR_WIDTH = 1.58;
+const DOOR_HEIGHT = 3.02;
+const DOOR_CENTER_Y = 1.69;
+const DOOR_CENTER_OFFSET = 0.8;
+const DOOR_OPEN_ANGLE = 1.75;
+const OPEN_DOOR_HALF_WIDTH =
+  DOOR_PIVOT_X +
+  Math.abs(Math.cos(DOOR_OPEN_ANGLE)) * (DOOR_CENTER_OFFSET + DOOR_WIDTH / 2 + 0.03) +
+  0.06;
+const OPEN_DOOR_NEAR_Z =
+  0.75 +
+  Math.abs(Math.sin(DOOR_OPEN_ANGLE)) * (DOOR_CENTER_OFFSET + DOOR_WIDTH / 2 + 0.03) +
+  0.04;
+const OPEN_DOOR_TOP_Y = DOOR_CENTER_Y + DOOR_HEIGHT / 2;
+const OPEN_DOOR_BOTTOM_Y = DOOR_CENTER_Y - DOOR_HEIGHT / 2;
+
+// Each entry is a slab of the wardrobe at a given depth. Fitting every slab,
+// including the doors at their open position, keeps the whole object inside the
+// safe area in both the closed and open states.
+type FitPlane = {
+  z: number;
+  topY: number;
+  bottomY: number;
+  halfWidth: number;
+};
+
+type WardrobeBounds = {
+  centerX: number;
+  centerZ: number;
+  centerY: number;
+  planes: FitPlane[];
+};
+
+const FALLBACK_BOUNDS: WardrobeBounds = {
+  centerX: 0,
+  centerZ: 0,
+  centerY: DOOR_CENTER_Y,
+  planes: [
+    { z: 0.86, topY: 3.32, bottomY: 0, halfWidth: 1.81 },
+    {
+      z: OPEN_DOOR_NEAR_Z,
+      topY: OPEN_DOOR_TOP_Y,
+      bottomY: OPEN_DOOR_BOTTOM_Y,
+      halfWidth: OPEN_DOOR_HALF_WIDTH,
+    },
+  ],
+};
 
 function safeColor(product: Product, index: number) {
   const raw = product.colors?.find((color) => color.hex)?.hex;
@@ -335,10 +389,10 @@ function Door({
   return (
     <group ref={pivot} position={[side * 1.68, 0, 0.75]}>
       <RoundedBox
-        args={[1.58, 3.02, 0.07]}
+        args={[DOOR_WIDTH, DOOR_HEIGHT, 0.07]}
         radius={0.018}
         smoothness={3}
-        position={[side * -0.8, 1.69, 0]}
+        position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0]}
         castShadow
         onClick={handleClick}
         onPointerOver={(event) => {
@@ -484,21 +538,212 @@ function WardrobeFrame() {
   );
 }
 
-function CameraRig() {
-  const { camera, size } = useThree();
-  const mode = useRef('');
+/**
+ * Wraps the shell and doors, measures the real bounding box once mounted, and
+ * reports it upward so the camera fit uses actual geometry rather than guesses.
+ */
+function WardrobeShell({
+  open,
+  onToggleOpen,
+  setCursor,
+  onMeasured,
+}: {
+  open: boolean;
+  onToggleOpen: () => void;
+  setCursor: (cursor: string) => void;
+  onMeasured: (bounds: WardrobeBounds) => void;
+}) {
+  const shell = useRef<THREE.Group>(null);
 
   useEffect(() => {
-    const narrow = size.width / Math.max(size.height, 1) < 0.95;
-    const nextMode = narrow ? 'narrow' : 'wide';
-    if (mode.current === nextMode) return;
-    mode.current = nextMode;
+    const node = shell.current;
+    if (!node) return;
+
+    const box = new THREE.Box3().setFromObject(node);
+    if (box.isEmpty()) return;
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    if (!Number.isFinite(size.x) || size.x <= 0 || size.y <= 0) return;
+
+    // The measured box already includes the closed doors, so its half-width is
+    // the true shell width. (The open-door envelope is added separately below.)
+    const frameHalfWidth = Math.max(size.x / 2, 0.1);
+
+    onMeasured({
+      centerX: center.x,
+      centerZ: 0,
+      centerY: center.y,
+      planes: [
+        // Closed shell: the front of the frame is the nearest surface.
+        {
+          z: 0.86,
+          topY: box.max.y,
+          bottomY: box.min.y,
+          halfWidth: frameHalfWidth,
+        },
+        // Doors fully open: they swing forward, so they are fitted at the near
+        // plane at which they would otherwise overlap the edges of the canvas.
+        {
+          z: OPEN_DOOR_NEAR_Z,
+          topY: OPEN_DOOR_TOP_Y,
+          bottomY: OPEN_DOOR_BOTTOM_Y,
+          halfWidth: OPEN_DOOR_HALF_WIDTH,
+        },
+      ],
+    });
+  }, [onMeasured]);
+
+  return (
+    <group ref={shell}>
+      <WardrobeFrame />
+      <Door side={-1} open={open} onToggle={onToggleOpen} setCursor={setCursor} />
+      <Door side={1} open={open} onToggle={onToggleOpen} setCursor={setCursor} />
+    </group>
+  );
+}
+
+type OrbitLike = {
+  target: THREE.Vector3;
+  minDistance: number;
+  maxDistance: number;
+  update: () => void;
+};
+
+type CameraRigProps = {
+  bounds: WardrobeBounds;
+  topInset: number;
+  bottomInset: number;
+};
+
+/**
+ * Frames the whole wardrobe from its measured bounds instead of hardcoded
+ * positions. Each slab of the model (closed shell and the swing-out doors) is
+ * tested at its own depth, so the fit is valid at every aspect ratio and with
+ * the doors either shut or open. The look-at point is shifted to the centre of
+ * the area not covered by the header and the caption.
+ */
+function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
+  const { camera, size, scene } = useThree();
+  const controls = useThree((state) => state.controls) as unknown as OrbitLike | null;
+
+  useEffect(() => {
     const perspective = camera as THREE.PerspectiveCamera;
-    perspective.position.set(0, narrow ? 2.05 : 1.98, narrow ? 8.9 : 7.0);
-    perspective.fov = narrow ? 45 : 40;
+    const height = Math.max(size.height, 1);
+    const width = Math.max(size.width, 1);
+    const aspect = width / height;
+
+    const vFov = THREE.MathUtils.degToRad(perspective.fov);
+    const tanV = Math.tan(vFov / 2);
+
+    const safeTop = THREE.MathUtils.clamp(topInset, 0, height * 0.6);
+    const safeBottom = THREE.MathUtils.clamp(bottomInset, 0, height * 0.35);
+
+    // Allowed region in normalised device coordinates. The wardrobe is kept
+    // clear of the header at the top and the caption at the bottom, with a
+    // small breathing margin on every edge.
+    const pad = 0.05;
+    const ndcX = 1 - pad;
+    const ndcTop = 1 - (2 * safeTop) / height - pad;
+    const ndcBottom = -1 + (2 * safeBottom) / height + pad;
+    const ndcCenterY = (ndcTop + ndcBottom) / 2;
+
+    // Corner points of every slab of the model in world space.
+    const corners: THREE.Vector3[] = [];
+    for (const plane of bounds.planes) {
+      for (const sx of [-1, 1]) {
+        for (const y of [plane.topY, plane.bottomY]) {
+          corners.push(
+            new THREE.Vector3(bounds.centerX + sx * plane.halfWidth, y, plane.z)
+          );
+        }
+      }
+    }
+
+    const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ);
+    const probe = new THREE.PerspectiveCamera(perspective.fov, aspect, 0.01, 1000);
+    const tilt = 0.055;
+
+    const project = (distance: number) => {
+      probe.position.set(
+        target.x,
+        target.y + Math.sin(tilt) * distance,
+        target.z + Math.cos(tilt) * distance
+      );
+      probe.lookAt(target);
+      probe.updateMatrixWorld(true);
+      probe.updateProjectionMatrix();
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const corner of corners) {
+        const ndc = corner.clone().project(probe);
+        minX = Math.min(minX, ndc.x);
+        maxX = Math.max(maxX, ndc.x);
+        minY = Math.min(minY, ndc.y);
+        maxY = Math.max(maxY, ndc.y);
+      }
+      const fits =
+        minX >= -ndcX &&
+        maxX <= ndcX &&
+        minY >= ndcBottom &&
+        maxY <= ndcTop;
+      return { fits, minX, maxX, minY, maxY };
+    };
+
+    // Smallest camera distance at which every corner sits inside the allowed
+    // region. Binary search is exact for this monotonic relationship.
+    const fitDistance = () => {
+      let lo = 3;
+      let hi = 60;
+      if (!project(hi).fits) return hi;
+      for (let i = 0; i < 28; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (project(mid).fits) hi = mid;
+        else lo = mid;
+      }
+      return hi;
+    };
+
+    // Aim at the vertical centre of the cleared area, then re-fit. A few passes
+    // are enough because the offset changes the required distance only slightly.
+    let distance = 8;
+    for (let pass = 0; pass < 4; pass += 1) {
+      distance = fitDistance();
+      const { minY, maxY } = project(distance);
+      const error = (minY + maxY) / 2 - ndcCenterY;
+      target.y += error * distance * tanV;
+    }
+    distance = fitDistance();
+
+    perspective.position.set(
+      target.x,
+      target.y + Math.sin(tilt) * distance,
+      target.z + Math.cos(tilt) * distance
+    );
+    perspective.near = Math.max(0.05, distance * 0.02);
+    perspective.far = Math.max(60, distance * 5);
     perspective.updateProjectionMatrix();
-    perspective.lookAt(0, 1.58, 0);
-  }, [camera, size.width, size.height]);
+    perspective.lookAt(target);
+
+    // Keep the gallery haze tied to the camera distance so the wardrobe is
+    // never fogged, while the far edge of the floor still dissolves into the
+    // background at any aspect ratio.
+    const fog = scene.fog;
+    if (fog && 'near' in fog && 'far' in fog) {
+      fog.near = distance * 1.5;
+      fog.far = distance * 4;
+    }
+
+    if (controls) {
+      controls.target.copy(target);
+      controls.minDistance = Math.max(2.5, distance * 0.55);
+      controls.maxDistance = distance * 1.8;
+      controls.update();
+    }
+  }, [camera, controls, scene, size.width, size.height, topInset, bottomInset, bounds]);
 
   return null;
 }
@@ -513,6 +758,8 @@ type SceneProps = {
   onHover: (id: string | null) => void;
   reducedMotion: boolean;
   onReady: () => void;
+  topInset: number;
+  bottomInset: number;
 };
 
 export function WardrobeScene({
@@ -525,6 +772,8 @@ export function WardrobeScene({
   onHover,
   reducedMotion,
   onReady,
+  topInset,
+  bottomInset,
 }: SceneProps) {
   useEffect(() => {
     const previous = document.body.style.cursor;
@@ -536,6 +785,9 @@ export function WardrobeScene({
   const setCursor = (cursor: string) => {
     document.body.style.cursor = cursor;
   };
+
+  const [bounds, setBounds] = useState<WardrobeBounds>(FALLBACK_BOUNDS);
+  const handleMeasured = useCallback((next: WardrobeBounds) => setBounds(next), []);
 
   const hanging = useMemo(() => products.slice(0, 4), [products]);
   const folded = useMemo(() => products.slice(4, 8), [products]);
@@ -565,12 +817,12 @@ export function WardrobeScene({
       dpr={[1, 1.75]}
       frameloop={active ? 'always' : 'never'}
       gl={{ antialias: true, powerPreference: 'high-performance' }}
-      camera={{ position: [0, 1.98, 7.0], fov: 40, near: 0.1, far: 60 }}
+      camera={{ position: [0, 2.0, 8], fov: 40, near: 0.1, far: 80 }}
       onCreated={onReady}
     >
       <color attach="background" args={[WALL]} />
-      <fog attach="fog" args={[WALL, 9, 18]} />
-      <CameraRig />
+      <fog attach="fog" args={[WALL, 15, 40]} />
+      <CameraRig bounds={bounds} topInset={topInset} bottomInset={bottomInset} />
 
       <ambientLight intensity={0.85} color="#fff6ea" />
       <directionalLight position={[4.5, 6, 5]} intensity={1.55} color="#fff1dc" />
@@ -587,7 +839,12 @@ export function WardrobeScene({
       </Environment>
 
       <group position={[0, 0, 0]}>
-        <WardrobeFrame />
+        <WardrobeShell
+          open={open}
+          onToggleOpen={onToggleOpen}
+          setCursor={setCursor}
+          onMeasured={handleMeasured}
+        />
         {hanging.map((product, index) => (
           <HangingGarment
             key={product.id}
@@ -612,9 +869,6 @@ export function WardrobeScene({
             setCursor={setCursor}
           />
         ))}
-
-        <Door side={-1} open={open} onToggle={onToggleOpen} setCursor={setCursor} />
-        <Door side={1} open={open} onToggle={onToggleOpen} setCursor={setCursor} />
       </group>
 
       {!reducedMotion && (
@@ -631,7 +885,7 @@ export function WardrobeScene({
 
       {/* Gallery floor and rug */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-        <planeGeometry args={[30, 30]} />
+        <planeGeometry args={[120, 120]} />
         <meshStandardMaterial color={FLOOR} roughness={0.96} metalness={0} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.006, 1.15]}>
@@ -655,16 +909,15 @@ export function WardrobeScene({
 
       <OrbitControls
         makeDefault
-        target={[0, 1.58, 0]}
         enablePan={false}
         enableDamping
         dampingFactor={0.075}
         rotateSpeed={0.7}
         zoomSpeed={0.65}
-        minDistance={4.5}
-        maxDistance={10.5}
+        minDistance={2.5}
+        maxDistance={20}
         minPolarAngle={Math.PI * 0.24}
-        maxPolarAngle={Math.PI * 0.53}
+        maxPolarAngle={Math.PI * 0.55}
       />
     </Canvas>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { useShop } from '../../context/ShopContext';
@@ -77,6 +77,9 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
   const [reducedMotion, setReducedMotion] = useState(false);
   const [visible, setVisible] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const hintRef = useRef<HTMLDivElement>(null);
+  const [insets, setInsets] = useState({ top: 0, bottom: 0 });
 
   const wardrobeProducts = useMemo(() => products.slice(0, 8), [products]);
 
@@ -100,6 +103,42 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
     return () => {
       motionQuery.removeEventListener?.('change', updateMotion);
       observer?.disconnect();
+    };
+  }, []);
+
+  // Measure the UI overlaying the canvas so the 3D camera can centre and fit the
+  // wardrobe inside the area that is actually free of text and controls.
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const hint = hintRef.current;
+
+    const measure = () => {
+      const container = containerRef.current;
+      const top = header ? Math.round(header.getBoundingClientRect().height) : 0;
+      const bottom =
+        hint && container
+          ? Math.max(
+              0,
+              Math.round(
+                container.getBoundingClientRect().bottom -
+                  hint.getBoundingClientRect().top
+              )
+            )
+          : 0;
+      setInsets((prev) =>
+        prev.top === top && prev.bottom === bottom ? prev : { top, bottom }
+      );
+    };
+
+    measure();
+    const resizeObserver = new ResizeObserver(measure);
+    if (header) resizeObserver.observe(header);
+    if (hint) resizeObserver.observe(hint);
+    window.addEventListener('resize', measure);
+
+    return () => {
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', measure);
     };
   }, []);
 
@@ -128,7 +167,7 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
     >
       {/* Editorial header — overlaid on the scene so the wardrobe fills the screen */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-56 bg-gradient-to-b from-[#f7f2e8] via-[#f7f2e8]/85 to-transparent sm:h-64" />
-      <div className="absolute inset-x-0 top-0 z-40 flex flex-wrap items-end justify-between gap-3 px-4 pb-10 pt-4 sm:gap-4 sm:px-8 sm:pt-6">
+      <div ref={headerRef} className="absolute inset-x-0 top-0 z-40 flex flex-wrap items-end justify-between gap-3 px-4 pb-10 pt-4 sm:gap-4 sm:px-8 sm:pt-6">
         <div>
           <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.34em] text-[#9a876c]">
             Trevori Atelier &middot; Interactive 3D
@@ -199,6 +238,8 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
                 onHover={setHoveredId}
                 reducedMotion={reducedMotion}
                 onReady={() => setReady(true)}
+                topInset={insets.top}
+                bottomInset={insets.bottom}
               />
             </div>
           </WardrobeBoundary>
@@ -221,12 +262,17 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
         )}
 
         {/* Interaction hint / hovered piece caption */}
-        {show3D && !selected && (
-          <div className="pointer-events-none absolute bottom-4 left-4 z-10 max-w-[70%] sm:bottom-5 sm:left-6">
+        {show3D && (
+          <div
+            ref={hintRef}
+            className={`pointer-events-none absolute bottom-4 left-4 z-10 max-w-[70%] transition-opacity duration-300 sm:bottom-5 sm:left-6 ${
+              selected ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
             <p className="mb-1 text-[9px] font-semibold uppercase tracking-[0.28em] text-[#8b7c66]">
               {hovered ? 'In focus' : 'Gallery controls'}
             </p>
-            <p className="font-serif text-base leading-tight text-[#2b251e] sm:text-lg">
+            <p className="min-h-[2.6em] font-serif text-base leading-tight text-[#2b251e] sm:min-h-[1.35em] sm:text-lg">
               {hovered
                 ? hovered.name
                 : open
