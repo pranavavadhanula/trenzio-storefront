@@ -17,6 +17,49 @@ const CREAM_DARK = '#e2d8c8';
 const INTERIOR = '#e9dfd0';
 const FLOOR = '#e6ddcf';
 const WALL = '#f1ebe1';
+const WALNUT = '#76543b';
+const WALNUT_PANEL = '#856344';
+const WALNUT_TRIM = '#60432f';
+
+/** One small shared albedo texture gives the wooden parts quiet, directional grain. */
+function createWoodGrainTexture() {
+  const width = 512;
+  const height = 256;
+  const pixels = new Uint8Array(width * height * 4);
+  const fract = (value: number) => value - Math.floor(value);
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const warp = 2.8 * Math.sin(x * 0.019) + 1.6 * Math.sin(x * 0.047);
+      const grainY = y + warp;
+      const fibers =
+        Math.sin(grainY * 0.19) * 2.8 +
+        Math.sin(grainY * 0.067 + Math.sin(x * 0.012) * 1.7) * 2.1 +
+        Math.sin(grainY * 0.031 + Math.sin(x * 0.006) * 2.4) * 1.6;
+      const fineNoise = (fract(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) - 0.5) * 3.4;
+      const pores = Math.pow(Math.max(0, Math.sin(grainY * 0.43 + Math.sin(x * 0.025))), 18) * -7;
+      const value = THREE.MathUtils.clamp(Math.round(220 + fibers + fineNoise + pores), 198, 240);
+      const offset = (y * width + x) * 4;
+      pixels[offset] = value;
+      pixels[offset + 1] = Math.round(value * 0.97);
+      pixels[offset + 2] = Math.round(value * 0.92);
+      pixels[offset + 3] = 255;
+    }
+  }
+
+  const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBAFormat);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+const WALNUT_GRAIN_TEXTURE = createWoodGrainTexture();
 
 const FALLBACK_COLORS = [
   '#c8b7a1',
@@ -396,12 +439,14 @@ function Door({
   onToggle,
   setCursor,
   onHoverInteractive,
+  woodTexture,
 }: {
   side: -1 | 1;
   open: boolean;
   onToggle: () => void;
   setCursor: (cursor: string) => void;
   onHoverInteractive: (hovering: boolean) => void;
+  woodTexture: THREE.Texture;
 }) {
   const pivot = useRef<THREE.Group>(null);
   const progress = useRef(open ? 1 : 0);
@@ -457,10 +502,13 @@ function Door({
           position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0]}
           castShadow
         >
-          <meshStandardMaterial
-            color={hovered ? '#f3ecdf' : CREAM}
-            roughness={0.52}
-            metalness={0.04}
+          <meshPhysicalMaterial
+            map={woodTexture}
+            color={hovered ? '#86684c' : WALNUT}
+            roughness={0.42}
+            metalness={0.02}
+            clearcoat={0.16}
+            clearcoatRoughness={0.36}
           />
         </RoundedBox>
 
@@ -471,10 +519,13 @@ function Door({
           smoothness={3}
           position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0.045]}
         >
-          <meshStandardMaterial
-            color={hovered ? '#fbf6ec' : CREAM_LIGHT}
-            roughness={0.58}
-            metalness={0.03}
+          <meshPhysicalMaterial
+            map={woodTexture}
+            color={hovered ? '#967452' : WALNUT_PANEL}
+            roughness={0.46}
+            metalness={0.015}
+            clearcoat={0.12}
+            clearcoatRoughness={0.4}
           />
         </RoundedBox>
         <RoundedBox
@@ -483,7 +534,7 @@ function Door({
           smoothness={2}
           position={[side * -DOOR_CENTER_OFFSET, DOOR_CENTER_Y, 0.062]}
         >
-          <meshStandardMaterial color={CREAM_DARK} roughness={0.66} metalness={0.02} />
+          <meshPhysicalMaterial map={woodTexture} color={WALNUT_TRIM} roughness={0.48} clearcoat={0.1} clearcoatRoughness={0.42} />
         </RoundedBox>
 
         {/* Brass pull */}
@@ -509,6 +560,7 @@ function Drawer({
   onToggle,
   setCursor,
   onHoverInteractive,
+  woodTexture,
 }: {
   name: string;
   x: number;
@@ -516,6 +568,7 @@ function Drawer({
   onToggle: () => void;
   setCursor: (cursor: string) => void;
   onHoverInteractive: (hovering: boolean) => void;
+  woodTexture: THREE.Texture;
 }) {
   const drawer = useRef<THREE.Group>(null);
   const progress = useRef(open ? 1 : 0);
@@ -566,7 +619,7 @@ function Drawer({
       {/* Complete 5-sided drawer box (bottom, sides, back, interior linen bed) sliding strictly along +Z */}
       <mesh position={[0, -0.145, DRAWER_BOX_Z]} castShadow>
         <boxGeometry args={[DRAWER_BOX_WIDTH, 0.04, DRAWER_BOX_DEPTH]} />
-        <meshStandardMaterial color={CREAM_DARK} roughness={0.72} />
+        <meshStandardMaterial map={woodTexture} color={WALNUT_TRIM} roughness={0.5} />
       </mesh>
       <mesh position={[0, -0.118, DRAWER_BOX_Z]}>
         <boxGeometry args={[DRAWER_BOX_WIDTH - 0.1, 0.014, DRAWER_BOX_DEPTH - 0.08]} />
@@ -592,12 +645,12 @@ function Drawer({
       {[-1, 1].map((side) => (
         <mesh key={side} position={[side * (DRAWER_BOX_WIDTH / 2 - 0.02), -0.02, DRAWER_BOX_Z]} castShadow>
           <boxGeometry args={[0.04, DRAWER_HEIGHT - 0.1, DRAWER_BOX_DEPTH]} />
-          <meshStandardMaterial color={CREAM} roughness={0.68} />
+          <meshStandardMaterial map={woodTexture} color={WALNUT} roughness={0.48} />
         </mesh>
       ))}
       <mesh position={[0, -0.02, DRAWER_BOX_Z - DRAWER_BOX_DEPTH / 2 + 0.02]} castShadow>
         <boxGeometry args={[DRAWER_BOX_WIDTH - 0.08, DRAWER_HEIGHT - 0.1, 0.04]} />
-        <meshStandardMaterial color={CREAM_DARK} roughness={0.7} />
+        <meshStandardMaterial map={woodTexture} color={WALNUT_TRIM} roughness={0.5} />
       </mesh>
 
       {/* Drawer front panel + recessed accent */}
@@ -608,7 +661,7 @@ function Drawer({
         position={[0, 0, DRAWER_FRONT_Z]}
         castShadow
       >
-        <meshStandardMaterial color={hovered ? '#fffaf0' : CREAM_LIGHT} roughness={0.55} metalness={0.03} />
+        <meshPhysicalMaterial map={woodTexture} color={hovered ? '#86684c' : WALNUT} roughness={0.4} metalness={0.015} clearcoat={0.15} clearcoatRoughness={0.36} />
       </RoundedBox>
       <RoundedBox
         args={[DRAWER_WIDTH - 0.18, DRAWER_HEIGHT - 0.12, 0.015]}
@@ -616,7 +669,7 @@ function Drawer({
         smoothness={2}
         position={[0, 0, DRAWER_FRONT_Z + 0.025]}
       >
-        <meshStandardMaterial color={hovered ? '#f3ecdf' : CREAM_DARK} roughness={0.64} metalness={0.02} />
+        <meshPhysicalMaterial map={woodTexture} color={hovered ? '#967452' : WALNUT_PANEL} roughness={0.45} metalness={0.015} clearcoat={0.1} clearcoatRoughness={0.4} />
       </RoundedBox>
 
       {/* Brushed brass drawer pull + standoffs */}
@@ -642,6 +695,7 @@ function WardrobeFrame({
   onToggleRightDrawer,
   setCursor,
   onHoverInteractive,
+  woodTexture,
 }: {
   onToggleCarcass: () => void;
   leftDrawerOpen: boolean;
@@ -650,6 +704,7 @@ function WardrobeFrame({
   onToggleRightDrawer: () => void;
   setCursor: (cursor: string) => void;
   onHoverInteractive: (hovering: boolean) => void;
+  woodTexture: THREE.Texture;
 }) {
   const handleCarcassClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
@@ -676,10 +731,10 @@ function WardrobeFrame({
       >
         {/* Plinth and cornice */}
         <RoundedBox args={[3.58, 0.16, 1.66]} radius={0.03} smoothness={3} position={[0, 0.08, 0]} castShadow>
-          <meshStandardMaterial color={CREAM_DARK} roughness={0.62} metalness={0.03} />
+          <meshPhysicalMaterial map={woodTexture} color={WALNUT_TRIM} roughness={0.46} metalness={0.015} clearcoat={0.12} clearcoatRoughness={0.4} />
         </RoundedBox>
         <RoundedBox args={[3.62, 0.12, 1.7]} radius={0.028} smoothness={3} position={[0, 3.26, 0]} castShadow>
-          <meshStandardMaterial color={CREAM} roughness={0.5} metalness={0.04} />
+          <meshPhysicalMaterial map={woodTexture} color={WALNUT} roughness={0.4} metalness={0.02} clearcoat={0.16} clearcoatRoughness={0.36} />
         </RoundedBox>
 
         {/* Side walls */}
@@ -692,7 +747,7 @@ function WardrobeFrame({
             position={[x, 1.7, 0]}
             castShadow
           >
-            <meshStandardMaterial color={CREAM} roughness={0.56} metalness={0.03} />
+            <meshPhysicalMaterial map={woodTexture} color={WALNUT} roughness={0.44} metalness={0.015} clearcoat={0.12} clearcoatRoughness={0.4} />
           </RoundedBox>
         ))}
 
@@ -701,10 +756,10 @@ function WardrobeFrame({
           <meshStandardMaterial color={INTERIOR} roughness={0.88} metalness={0.01} />
         </RoundedBox>
         <RoundedBox args={[3.26, 0.06, 1.46]} radius={0.012} smoothness={2} position={[0, 0.19, 0]}>
-          <meshStandardMaterial color={CREAM_DARK} roughness={0.78} />
+          <meshStandardMaterial map={woodTexture} color={WALNUT_TRIM} roughness={0.5} />
         </RoundedBox>
         <RoundedBox args={[3.26, 0.05, 1.46]} radius={0.01} smoothness={2} position={[0, 3.165, 0]}>
-          <meshStandardMaterial color={CREAM_LIGHT} roughness={0.7} />
+          <meshStandardMaterial map={woodTexture} color={WALNUT_PANEL} roughness={0.48} />
         </RoundedBox>
 
         {/* Fluted back panel */}
@@ -718,12 +773,12 @@ function WardrobeFrame({
         {/* Architectural center mullion dividing left and right lower drawer bays */}
         <mesh position={[0, 0.435, 0.01]} castShadow>
           <boxGeometry args={[0.06, 0.43, 1.4]} />
-          <meshStandardMaterial color={CREAM_DARK} roughness={0.68} />
+          <meshStandardMaterial map={woodTexture} color={WALNUT_TRIM} roughness={0.48} />
         </mesh>
 
         {/* Main interior divider shelf separating upper doors and lower drawers */}
         <RoundedBox args={[3.26, 0.05, 1.42]} radius={0.01} smoothness={2} position={[0, 0.675, 0.02]} castShadow>
-          <meshStandardMaterial color={CREAM_LIGHT} roughness={0.62} metalness={0.03} />
+          <meshPhysicalMaterial map={woodTexture} color={WALNUT_PANEL} roughness={0.46} metalness={0.015} clearcoat={0.1} clearcoatRoughness={0.42} />
         </RoundedBox>
         <mesh position={[0, 0.675, 0.74]}>
           <boxGeometry args={[3.24, 0.045, 0.022]} />
@@ -732,7 +787,7 @@ function WardrobeFrame({
 
         {/* Upper interior storage shelf above hanging rail */}
         <RoundedBox args={[3.26, 0.045, 0.74]} radius={0.01} smoothness={2} position={[0, 2.58, -0.32]} castShadow>
-          <meshStandardMaterial color={CREAM_LIGHT} roughness={0.62} metalness={0.03} />
+          <meshPhysicalMaterial map={woodTexture} color={WALNUT_PANEL} roughness={0.46} metalness={0.015} clearcoat={0.1} clearcoatRoughness={0.42} />
         </RoundedBox>
         <mesh position={[0, 2.575, 0.055]}>
           <boxGeometry args={[3.24, 0.03, 0.018]} />
@@ -781,6 +836,7 @@ function WardrobeFrame({
         onToggle={onToggleLeftDrawer}
         setCursor={setCursor}
         onHoverInteractive={onHoverInteractive}
+        woodTexture={woodTexture}
       />
       <Drawer
         name="lower-drawer-right"
@@ -789,6 +845,7 @@ function WardrobeFrame({
         onToggle={onToggleRightDrawer}
         setCursor={setCursor}
         onHoverInteractive={onHoverInteractive}
+        woodTexture={woodTexture}
       />
     </group>
   );
@@ -808,6 +865,7 @@ function WardrobeShell({
   setCursor,
   onHoverInteractive,
   onMeasured,
+  woodTexture,
 }: {
   open: boolean;
   onToggleOpen: () => void;
@@ -818,6 +876,7 @@ function WardrobeShell({
   setCursor: (cursor: string) => void;
   onHoverInteractive: (hovering: boolean) => void;
   onMeasured: (bounds: WardrobeBounds) => void;
+  woodTexture: THREE.Texture;
 }) {
   const shell = useRef<THREE.Group>(null);
 
@@ -874,6 +933,7 @@ function WardrobeShell({
         onToggleRightDrawer={onToggleRightDrawer}
         setCursor={setCursor}
         onHoverInteractive={onHoverInteractive}
+        woodTexture={woodTexture}
       />
       <Door
         side={-1}
@@ -881,6 +941,7 @@ function WardrobeShell({
         onToggle={onToggleOpen}
         setCursor={setCursor}
         onHoverInteractive={onHoverInteractive}
+        woodTexture={woodTexture}
       />
       <Door
         side={1}
@@ -888,6 +949,7 @@ function WardrobeShell({
         onToggle={onToggleOpen}
         setCursor={setCursor}
         onHoverInteractive={onHoverInteractive}
+        woodTexture={woodTexture}
       />
     </group>
   );
@@ -1138,6 +1200,22 @@ function StudioEnvironment() {
     ctx.fillStyle = coolGlow;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    // Broad, soft studio panels create restrained highlights in the wood's
+    // clearcoat without adding extra realtime lights or post-processing.
+    const keyStrip = ctx.createLinearGradient(46, 0, 70, 0);
+    keyStrip.addColorStop(0, 'rgba(255, 246, 230, 0)');
+    keyStrip.addColorStop(0.5, 'rgba(255, 246, 230, 0.68)');
+    keyStrip.addColorStop(1, 'rgba(255, 246, 230, 0)');
+    ctx.fillStyle = keyStrip;
+    ctx.fillRect(46, 0, 24, canvas.height);
+
+    const rimStrip = ctx.createLinearGradient(104, 0, 116, 0);
+    rimStrip.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    rimStrip.addColorStop(0.5, 'rgba(255, 255, 255, 0.38)');
+    rimStrip.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = rimStrip;
+    ctx.fillRect(104, 0, 12, canvas.height);
+
     const envTexture = new THREE.CanvasTexture(canvas);
     envTexture.mapping = THREE.EquirectangularReflectionMapping;
     envTexture.colorSpace = THREE.SRGBColorSpace;
@@ -1146,7 +1224,7 @@ function StudioEnvironment() {
     const previousEnv = scene.environment;
     const previousIntensity = scene.environmentIntensity;
     scene.environment = envTexture;
-    scene.environmentIntensity = 0.75;
+    scene.environmentIntensity = 0.84;
 
     return () => {
       if (scene.environment === envTexture) {
@@ -1391,6 +1469,9 @@ export function WardrobeScene({
       dpr={[1, 1.5]}
       frameloop={active ? 'always' : 'demand'}
       gl={{ antialias: true, powerPreference: 'default' }}
+      // Disable captured window scroll debounce in useMeasure: EditorialLooksScroll runs a
+      // continuous 60fps scrollLeft loop that would otherwise reset R3F's 50ms debounce forever.
+      resize={{ scroll: false, debounce: { scroll: 0, resize: 0 } }}
       camera={{ position: [1.8, 2.0, 8], fov: 40, near: 0.1, far: 80 }}
       fallback={
         <div className="flex h-full items-center justify-center bg-[#efe8dc] px-6 text-center" role="alert">
@@ -1409,9 +1490,9 @@ export function WardrobeScene({
       <fog attach="fog" args={[WALL, 15, 40]} />
       <CameraRig bounds={bounds} topInset={topInset} bottomInset={bottomInset} />
 
-      <ambientLight intensity={0.9} color="#fff6ea" />
-      <directionalLight position={[4.5, 6, 5]} intensity={1.55} color="#fff1dc" />
-      <directionalLight position={[-5, 3.5, 2.5]} intensity={0.6} color="#e9eeff" />
+      <ambientLight intensity={0.86} color="#fff5e6" />
+      <directionalLight position={[4.5, 6, 5]} intensity={1.72} color="#fff0dc" />
+      <directionalLight position={[-5, 3.5, 2.5]} intensity={0.68} color="#e9eeff" />
       <pointLight position={[0, 2.7, 0.35]} intensity={5.5} distance={4.6} color="#ffdfb0" />
       <pointLight position={[-1.35, 2.55, 0.25]} intensity={1.6} distance={3} color="#fff0cf" />
       <pointLight position={[1.35, 2.55, 0.25]} intensity={1.6} distance={3} color="#fff0cf" />
@@ -1427,6 +1508,7 @@ export function WardrobeScene({
           setCursor={setCursor}
           onHoverInteractive={handleHoverInteractive}
           onMeasured={handleMeasured}
+          woodTexture={WALNUT_GRAIN_TEXTURE}
         />
         {hanging.map((product, index) => (
           <HangingGarment
@@ -1486,11 +1568,11 @@ export function WardrobeScene({
 
       <ContactShadows
         position={[0, 0.012, 0.2]}
-        opacity={0.42}
+        opacity={0.47}
         scale={9}
         resolution={192}
         smooth={false}
-        blur={2.4}
+        blur={2.2}
         far={4}
         frames={1}
         color="#6d5f4d"

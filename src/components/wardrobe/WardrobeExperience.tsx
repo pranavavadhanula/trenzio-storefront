@@ -6,6 +6,30 @@ import { ProductCard } from '../ProductCard';
 import type { Product } from '../../types';
 import { WardrobeScene } from './WardrobeScene';
 
+// Probing WebGL creates a real context, so cache the result for the lifetime of
+// the page: the capability cannot change between mounts.
+let webglSupportCache: boolean | null = null;
+
+function detectWebGLAvailability(): boolean {
+  if (webglSupportCache !== null) return webglSupportCache;
+  if (typeof document === 'undefined') return true;
+
+  try {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    webglSupportCache = Boolean(context);
+    if (context) {
+      // Release the probe context immediately so it never counts against the
+      // browser's small WebGL context budget.
+      context.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch {
+    webglSupportCache = false;
+  }
+
+  return webglSupportCache;
+}
+
 type WardrobeExperienceProps = {
   products: Product[];
   isLoading?: boolean;
@@ -61,7 +85,8 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
   const [autoRotating, setAutoRotating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [useGrid, setUseGrid] = useState(false);
+  const [webglAvailable] = useState(detectWebGLAvailability);
+  const [useGrid, setUseGrid] = useState(() => !webglAvailable);
   const [failure, setFailure] = useState<string | null>(null);
   const [sceneAttempt, setSceneAttempt] = useState(0);
   const [ready, setReady] = useState(false);
@@ -143,15 +168,15 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
 
   const selected = wardrobeProducts.find((product) => product.id === selectedId) ?? null;
   const hovered = wardrobeProducts.find((product) => product.id === hoveredId) ?? null;
-  const show3D = !useGrid && !failure;
+  const show3D = webglAvailable && !useGrid && !failure;
 
   useEffect(() => {
-    if (!show3D || ready || failure) return;
+    if (!webglAvailable || !show3D || ready || failure) return;
     const watchdog = window.setTimeout(() => {
       setFailure('The 3D wardrobe took too long to initialize. Please retry or switch to grid view.');
     }, 10000);
     return () => window.clearTimeout(watchdog);
-  }, [show3D, ready, failure, sceneAttempt]);
+  }, [webglAvailable, show3D, ready, failure, sceneAttempt]);
 
   const retryScene = () => {
     setReady(false);
@@ -209,23 +234,25 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
               {open ? 'Close doors' : 'Open wardrobe'}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              if (useGrid) {
-                setReady(false);
-                setFailure(null);
-                setSceneAttempt((attempt) => attempt + 1);
-                setUseGrid(false);
-              } else {
-                setReady(false);
-                setUseGrid(true);
-              }
-            }}
-            className="border border-[#c9bda9] bg-[#fffdf8] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#5f5546] transition-colors hover:border-[#2b251e] hover:text-[#2b251e]"
-          >
-            {useGrid ? '3D view' : 'Grid view'}
-          </button>
+          {webglAvailable && (
+            <button
+              type="button"
+              onClick={() => {
+                if (useGrid) {
+                  setReady(false);
+                  setFailure(null);
+                  setSceneAttempt((attempt) => attempt + 1);
+                  setUseGrid(false);
+                } else {
+                  setReady(false);
+                  setUseGrid(true);
+                }
+              }}
+              className="border border-[#c9bda9] bg-[#fffdf8] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#5f5546] transition-colors hover:border-[#2b251e] hover:text-[#2b251e]"
+            >
+              {useGrid ? '3D view' : 'Grid view'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -301,6 +328,13 @@ export function WardrobeExperience({ products, isLoading = false }: WardrobeExpe
 
         {!show3D && (
           <div className="h-full overflow-y-auto pb-6 pt-24 sm:pt-28">
+            {!webglAvailable && (
+              <div className="relative z-40 mx-auto mb-2 max-w-md px-4 sm:px-6" role="status">
+                <p className="border border-[#c9bda9] bg-[#fbf8f1] px-4 py-3 text-center text-xs text-[#7b7061]">
+                  3D preview is unavailable in this browser.
+                </p>
+              </div>
+            )}
             <WardrobeGrid products={wardrobeProducts} />
           </div>
         )}
