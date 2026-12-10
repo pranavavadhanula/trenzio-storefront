@@ -6,6 +6,11 @@ import { LuxurySnowfall } from '../components/LuxurySnowfall';
 import { AuthEditorialPanel } from '../components/auth/AuthEditorialPanel';
 import { authApi, ApiError, AuthUser } from '../services/authClient';
 import { publicEnv } from '../config/env';
+import {
+  buildGoogleOAuthRedirectUrl,
+  consumeGoogleOAuthState,
+  createGoogleOAuthState,
+} from '../services/googleOAuthState.mjs';
 
 interface LoginPageProps {
   initialMode?: 'login' | 'signup';
@@ -137,6 +142,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     const oauthError = hashParams.get('error');
     const accessToken = hashParams.get('access_token');
 
+    if (!consumeGoogleOAuthState(hashParams.get('state'))) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setIsLoading(false);
+      setError('Google sign-in could not be verified. Please try again.');
+      return;
+    }
+
     if (oauthError) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
       setIsLoading(false);
@@ -169,11 +181,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       return;
     }
 
-    const redirectUri = window.location.origin;
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${publicEnv.googleClientId}&redirect_uri=${encodeURIComponent(
-      redirectUri
-    )}&response_type=token&scope=email%20profile%20openid&prompt=select_account`;
-    window.location.href = authUrl;
+    try {
+      const state = createGoogleOAuthState();
+      window.location.href = buildGoogleOAuthRedirectUrl({
+        clientId: publicEnv.googleClientId,
+        redirectUri: window.location.origin,
+        state,
+      });
+    } catch {
+      setIsLoading(false);
+      setError('Google sign-in could not be started in this browser. Please try again or use email and password.');
+    }
   };
 
   const handleGoogleLogin = () => {
