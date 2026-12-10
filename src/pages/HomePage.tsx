@@ -224,7 +224,7 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
       >
         <React.Suspense
           fallback={
-            <div className="h-[calc(100svh-var(--trevori-nav-h,0px))] min-h-[560px] w-full animate-pulse bg-[#efe8dc]" />
+            <div className="h-[clamp(420px,64svh,calc(100svh-var(--trevori-nav-h,0px)))] sm:h-[calc(100svh-var(--trevori-nav-h,0px))] sm:min-h-[560px] w-full animate-pulse bg-[#06101a]" />
           }
         >
           <WardrobeExperience products={products} isLoading={isLoadingProducts} />

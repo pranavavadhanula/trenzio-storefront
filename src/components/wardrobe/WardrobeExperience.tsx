@@ -159,11 +159,11 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
       data-drawer-left={leftDrawerOpen ? 'true' : 'false'}
       data-drawer-right={rightDrawerOpen ? 'true' : 'false'}
       data-auto-rotating={autoRotating ? 'true' : 'false'}
-      className="relative h-[calc(100svh-var(--trevori-nav-h,0px))] min-h-[min(560px,calc(100svh-var(--trevori-nav-h,0px)))] w-full overflow-hidden bg-[#06101a]"
+      className="relative h-[clamp(420px,64svh,calc(100svh-var(--trevori-nav-h,0px)))] sm:h-[calc(100svh-var(--trevori-nav-h,0px))] sm:min-h-[min(560px,calc(100svh-var(--trevori-nav-h,0px)))] w-full overflow-hidden bg-[#06101a]"
     >
       <div
         ref={containerRef}
-        className={`relative h-full w-full ${show3D ? 'touch-none' : ''}`}
+        className={`relative h-full w-full ${show3D ? 'touch-pan-y [&_canvas]:!touch-pan-y' : ''}`}
       >
         {show3D && (
           <WardrobeBoundary

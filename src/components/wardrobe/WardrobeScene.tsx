@@ -1046,22 +1046,31 @@ function CameraRig({ bounds, topInset, bottomInset }: CameraRigProps) {
     // Use the portrait viewport width more fully without changing the desktop
     // framing. The bounds include fully opened doors and drawers, so they stay
     // in frame at the tighter mobile margin too.
-    const pad = aspect < 0.75 ? 0.05 : 0.15;
+    const pad = aspect < 0.75 ? 0.03 : 0.095;
     const ndcX = 1 - pad;
     const ndcTop = 1 - (2 * safeTop) / height - pad;
     const ndcBottom = -1 + (2 * safeBottom) / height + pad;
     const ndcCenterY = (ndcTop + ndcBottom) / 2;
 
+    // Sample the closed shell across showcase sweep angles and open doors/drawers
+    // near straight-on/initial showcase angle (auto-rotate pauses when open)
+    // so every component fits cleanly without unneeded zoom-out.
     const corners: THREE.Vector3[] = [];
-    for (const plane of bounds.planes) {
-      for (const sx of [-1, 1]) {
-        for (const y of [plane.topY, plane.bottomY]) {
-          corners.push(
-            new THREE.Vector3(bounds.centerX + sx * plane.halfWidth, y, plane.z)
-          );
+    bounds.planes.forEach((plane, planeIndex) => {
+      const sampleAngles = planeIndex === 0 ? [0, -0.36, 0.36] : [0, INITIAL_SHOWCASE_AZIMUTH];
+      for (const angle of sampleAngles) {
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        for (const sx of [-1, 1]) {
+          const localX = sx * plane.halfWidth;
+          const rotX = localX * cosA - plane.z * sinA;
+          const rotZ = localX * sinA + plane.z * cosA;
+          for (const y of [plane.topY, plane.bottomY]) {
+            corners.push(new THREE.Vector3(bounds.centerX + rotX, y, rotZ));
+          }
         }
       }
-    }
+    });
 
     const target = new THREE.Vector3(bounds.centerX, bounds.centerY, bounds.centerZ);
     const probe = new THREE.PerspectiveCamera(perspective.fov, aspect, 0.01, 1000);
@@ -1322,22 +1331,22 @@ function ShowcaseOrbitController({
       isPointerDownRef.current = false;
       lastInteractionAtRef.current = performance.now();
     };
-    const handleWheel = () => {
-      lastInteractionAtRef.current = performance.now();
-    };
 
     dom.addEventListener('pointerdown', handlePointerDown, { passive: true });
     window.addEventListener('pointerup', handlePointerUp, { passive: true });
     window.addEventListener('pointercancel', handlePointerUp, { passive: true });
-    dom.addEventListener('wheel', handleWheel, { passive: true });
+
+    // Allow native vertical touch scrolling (`pan-y`) across the wardrobe on
+    // mobile while keeping horizontal drags mapped to 360-degree 3D rotation.
+    dom.style.touchAction = 'pan-y';
 
     return () => {
       dom.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
-      dom.removeEventListener('wheel', handleWheel);
+      dom.style.touchAction = '';
     };
-  }, [gl, lastInteractionAtRef]);
+  }, [gl, controls, lastInteractionAtRef]);
 
   useFrame((_, delta) => {
     const now = performance.now();
@@ -1387,17 +1396,17 @@ function ShowcaseOrbitController({
     <OrbitControls
       makeDefault
       enablePan={false}
+      enableZoom={false}
       enableDamping
       dampingFactor={0.075}
       rotateSpeed={0.7}
-      zoomSpeed={0.65}
       minDistance={2.5}
       maxDistance={20}
       minPolarAngle={Math.PI * 0.24}
       maxPolarAngle={Math.PI * 0.55}
       touches={{
         ONE: THREE.TOUCH.ROTATE,
-        TWO: THREE.TOUCH.DOLLY_ROTATE,
+        TWO: THREE.TOUCH.ROTATE,
       }}
       onStart={() => {
         isOrbitingRef.current = true;

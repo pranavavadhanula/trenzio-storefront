@@ -4,6 +4,7 @@ import { ShopProvider, useShop } from './context/ShopContext';
 import { AIStylistProvider } from './context/AIStylistContext';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
+import { FuturisticScrollbar } from './components/FuturisticScrollbar';
 
 // Global Drawers & Modals
 import { CartDrawer } from './components/CartDrawer';
@@ -182,6 +183,9 @@ function MainStorefront() {
 
       {/* 12. Premium Footer */}
       {!hideCustomerChrome && <Footer />}
+
+      {/* Custom Futuristic Right-Side Vertical Scrollbar */}
+      <FuturisticScrollbar />
 
       {/* Global Slide-Over Drawers & Modals */}
       <CartDrawer />
