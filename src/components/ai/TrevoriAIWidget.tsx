@@ -21,6 +21,7 @@ export const TrevoriAIWidget: React.FC = () => {
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
   const [wardrobeShowcaseVisible, setWardrobeShowcaseVisible] = useState(false);
+  const [legalFooterVisible, setLegalFooterVisible] = useState(false);
 
   // Keep the floating launcher out of the immersive wardrobe viewport.
   useEffect(() => {
@@ -32,6 +33,19 @@ export const TrevoriAIWidget: React.FC = () => {
       { threshold: [0, 0.1] }
     );
     observer.observe(wardrobe);
+    return () => observer.disconnect();
+  }, []);
+
+  // Keep the floating launcher clear of the footer's final legal row on small screens.
+  useEffect(() => {
+    const legalRow = document.querySelector('footer ul[aria-label="Legal information"]');
+    if (!legalRow || !('IntersectionObserver' in window)) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => setLegalFooterVisible(entry.isIntersecting),
+      { rootMargin: '0px 0px 72px 0px' }
+    );
+    observer.observe(legalRow);
     return () => observer.disconnect();
   }, []);
 
@@ -82,30 +96,17 @@ export const TrevoriAIWidget: React.FC = () => {
   return (
     <div className="z-50 select-none font-sans">
       {/* Floating Assistant Launcher */}
-      {!isOpen && !wardrobeShowcaseVisible && (
+      {!isOpen && !wardrobeShowcaseVisible && !(isMobileScreen && legalFooterVisible) && (
         <div
-          className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] z-50 flex items-center gap-2.5"
+          className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] z-50"
         >
           <button
             type="button"
             onClick={toggleWidget}
-            className="group relative flex items-center gap-2.5 pl-2 pr-3 sm:pr-4 py-2 rounded-full bg-[#171717] hover:bg-[#1E293B] text-white shadow-[0_10px_30px_rgba(23,23,23,0.3)] border border-[#DDD8CE]/50 hover:border-[#2563EB] transition-all duration-300 hover:scale-[1.03] active:scale-95 cursor-pointer"
-            aria-label="Open Trevori Style AI"
+            className="group relative flex h-16 w-16 items-center justify-center rounded-[1.35rem] bg-[#171717] text-[#F4F1EA] shadow-[0_8px_24px_rgba(23,23,23,0.2)] border border-white/15 transition-all duration-300 ease-out hover:scale-105 hover:-translate-y-0.5 hover:bg-[#292724] hover:border-white/30 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A8A29E] focus-visible:ring-offset-2 focus-visible:ring-offset-[#F4F1EA]"
+            aria-label="Open styling help"
           >
-            <span
-              className="absolute -inset-1 rounded-full bg-[#2563EB]/20 animate-ping opacity-35 pointer-events-none"
-              style={{ animationDuration: '3.2s' }}
-            />
-            <TrevoriBrandAvatar size="md" />
-            <div className="hidden sm:flex flex-col text-left pr-0.5">
-              <span className="text-xs font-bold tracking-wide text-white leading-tight">
-                Trevori Style AI
-              </span>
-              <span className="text-[10px] text-[#93C5FD] leading-tight">
-                Personal Stylist
-              </span>
-            </div>
-            <span className="sm:hidden text-xs font-semibold pr-1">Style AI</span>
+            <TrevoriBrandAvatar size="lg" className="shadow-none transition-transform duration-300 ease-out group-hover:rotate-6" />
           </button>
         </div>
       )}
