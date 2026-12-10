@@ -14,19 +14,25 @@ const MAX_QUANTITY_PER_LINE = 99;
 
 export class ShopifyConfigError extends Error {
   constructor(
-    message = 'Shopify is not configured. Set SHOPIFY_STORE_DOMAIN and SHOPIFY_STOREFRONT_TOKEN on the server.'
+    message = 'Shopify is not configured. Set SHOPIFY_STORE_DOMAIN and SHOPIFY_STOREFRONT_TOKEN on the server.',
+    { code = 'SHOPIFY_NOT_CONFIGURED', missing = [] } = {}
   ) {
     super(message);
     this.name = 'ShopifyConfigError';
     this.status = 503;
+    this.code = code;
+    if (Array.isArray(missing) && missing.length > 0) {
+      this.missing = missing;
+    }
   }
 }
 
 export class ShopifyRequestError extends Error {
-  constructor(message, status = 400) {
+  constructor(message, status = 400, { code = 'SHOPIFY_REQUEST_ERROR' } = {}) {
     super(message);
     this.name = 'ShopifyRequestError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -34,12 +40,55 @@ function normalizeDomain(value) {
   return String(value || '')
     .trim()
     .replace(/^https?:\/\//i, '')
-    .replace(/\/+$/, '');
+    .replace(/[/?#].*$/, '')
+    .replace(/\.+$/, '');
 }
 
 function normalizeApiVersion(value) {
   const version = String(value || '').trim();
   return /^\d{4}-\d{2}$/.test(version) ? version : DEFAULT_API_VERSION;
+}
+
+function classifyShopifyError(status, parsedJson) {
+  const firstMsg = parsedJson?.errors?.map((e) => e?.message).filter(Boolean).join('; ');
+  const extCode = String(parsedJson?.errors?.[0]?.extensions?.code || '').trim();
+
+  if (status === 402 || extCode === 'PAYMENT_REQUIRED') {
+    return {
+      code: 'SHOPIFY_SHOP_UNAVAILABLE',
+      message: firstMsg
+        ? `Shopify store is unavailable (${firstMsg}). Check Shopify billing or plan status in Shopify Admin.`
+        : 'Shopify store is currently unavailable (billing/plan required in Shopify Admin).',
+    };
+  }
+  if (status === 401) {
+    return {
+      code: 'SHOPIFY_UNAUTHORIZED',
+      message: 'Shopify rejected the Storefront access token. Verify SHOPIFY_STOREFRONT_TOKEN and Storefront API permissions.',
+    };
+  }
+  if (status === 403) {
+    return {
+      code: 'SHOPIFY_FORBIDDEN',
+      message: 'Shopify denied access for this token. Verify Storefront API scopes in Shopify Admin.',
+    };
+  }
+  if (status === 404) {
+    return {
+      code: 'SHOPIFY_NOT_FOUND',
+      message: 'Shopify Storefront endpoint was not found. Verify SHOPIFY_STORE_DOMAIN and SHOPIFY_API_VERSION.',
+    };
+  }
+  if (status === 429) {
+    return {
+      code: 'SHOPIFY_RATE_LIMITED',
+      message: 'Shopify Storefront API rate limit reached. Please retry shortly.',
+    };
+  }
+  return {
+    code: extCode || 'SHOPIFY_UPSTREAM_ERROR',
+    message: firstMsg || `Shopify API returned HTTP ${status}.`,
+  };
 }
 
 /**
@@ -50,13 +99,21 @@ export function getShopifyConfig() {
   const storeDomain = normalizeDomain(process.env.SHOPIFY_STORE_DOMAIN);
   const storefrontAccessToken = String(process.env.SHOPIFY_STOREFRONT_TOKEN || '').trim();
 
-  if (!storeDomain || !storefrontAccessToken) {
-    throw new ShopifyConfigError();
+  const missing = [];
+  if (!storeDomain) missing.push('SHOPIFY_STORE_DOMAIN');
+  if (!storefrontAccessToken) missing.push('SHOPIFY_STOREFRONT_TOKEN');
+
+  if (missing.length > 0) {
+    throw new ShopifyConfigError(
+      `Shopify is not configured. Missing ${missing.join(' and ')} on the server.`,
+      { code: 'SHOPIFY_NOT_CONFIGURED', missing }
+    );
   }
 
   if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(storeDomain)) {
     throw new ShopifyConfigError(
-      'SHOPIFY_STORE_DOMAIN is invalid. Use the store hostname, for example your-store.myshopify.com.'
+      'SHOPIFY_STORE_DOMAIN is invalid. Use the store hostname, for example your-store.myshopify.com.',
+      { code: 'SHOPIFY_INVALID_DOMAIN' }
     );
   }
 
@@ -79,10 +136,18 @@ async function requestShopify(config, query, variables) {
         'X-Shopify-Storefront-Access-Token': config.storefrontAccessToken,
       },
       body: JSON.stringify({ query, variables: variables || {} }),
+      signal: AbortSignal.timeout(15_000),
     });
-  } catch {
+  } catch (err) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new ShopifyRequestError('Shopify request timed out. Please try again shortly.', 504, {
+        code: 'SHOPIFY_TIMEOUT',
+      });
+    }
     // Do not include the original error: it can contain request details.
-    throw new ShopifyRequestError('Could not reach Shopify. Please try again shortly.', 502);
+    throw new ShopifyRequestError('Could not reach Shopify. Please try again shortly.', 502, {
+      code: 'SHOPIFY_UPSTREAM_UNREACHABLE',
+    });
   }
 
   const body = await response.text();
@@ -99,10 +164,46 @@ async function requestShopify(config, query, variables) {
  */
 export async function shopifyGraphql(query, variables = {}) {
   if (typeof query !== 'string' || !query.trim()) {
-    throw new ShopifyRequestError('Missing GraphQL query.');
+    throw new ShopifyRequestError('Missing GraphQL query.', 400, { code: 'SHOPIFY_MISSING_QUERY' });
   }
 
-  return requestShopify(getShopifyConfig(), query, variables);
+  const upstream = await requestShopify(getShopifyConfig(), query, variables);
+  let parsed = null;
+  try {
+    parsed = JSON.parse(upstream.body);
+  } catch {
+    parsed = null;
+  }
+
+  if (upstream.status >= 200 && upstream.status < 300) {
+    if (parsed !== null) {
+      return upstream;
+    }
+    throw new ShopifyRequestError('Shopify returned an invalid response.', 502, {
+      code: 'SHOPIFY_INVALID_RESPONSE',
+    });
+  }
+
+  // Forward structured GraphQL errors with safe diagnostic metadata while keeping
+  // the upstream non-2xx HTTP status so failures are never masked as success.
+  if (parsed && typeof parsed === 'object') {
+    const classified = classifyShopifyError(upstream.status, parsed);
+    return {
+      status: upstream.status,
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify({
+        error: classified.message,
+        code: classified.code,
+        upstreamStatus: upstream.status,
+        ...(Array.isArray(parsed.errors) ? { errors: parsed.errors } : {}),
+      }),
+    };
+  }
+
+  const classified = classifyShopifyError(upstream.status, null);
+  throw new ShopifyRequestError(classified.message, upstream.status >= 400 ? upstream.status : 502, {
+    code: classified.code,
+  });
 }
 
 const CART_CREATE_MUTATION = `
@@ -357,6 +458,7 @@ export async function resolveShopifyCheckoutLine(item) {
 
 let shopifyCatalogCache = null;
 let shopifyCatalogCacheAt = 0;
+let shopifyCatalogCacheDomain = '';
 const SHOPIFY_CACHE_TTL_MS = 30 * 1000;
 
 /**
@@ -365,10 +467,6 @@ const SHOPIFY_CACHE_TTL_MS = 30 * 1000;
  */
 export async function fetchLiveShopifyCatalog(forceRefresh = false) {
   const now = Date.now();
-  if (!forceRefresh && shopifyCatalogCache && now - shopifyCatalogCacheAt < SHOPIFY_CACHE_TTL_MS) {
-    return shopifyCatalogCache;
-  }
-
   let config;
   try {
     config = getShopifyConfig();
@@ -377,7 +475,19 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
       configured: false,
       products: [],
       error: err?.message || 'Shopify is not configured.',
+      code: err?.code || 'SHOPIFY_NOT_CONFIGURED',
+      status: err?.status || 503,
+      ...(Array.isArray(err?.missing) ? { missingEnv: err.missing } : {}),
     };
+  }
+
+  if (
+    !forceRefresh &&
+    shopifyCatalogCache &&
+    shopifyCatalogCacheDomain === config.storeDomain &&
+    now - shopifyCatalogCacheAt < SHOPIFY_CACHE_TTL_MS
+  ) {
+    return shopifyCatalogCache;
   }
 
   try {
@@ -390,13 +500,12 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
     }
 
     if (upstream.status < 200 || upstream.status >= 300 || json?.errors?.length) {
-      const msg =
-        json?.errors?.map((e) => e?.message).filter(Boolean).join('; ') ||
-        `Shopify API returned HTTP ${upstream.status}`;
+      const classified = classifyShopifyError(upstream.status, json);
       return {
         configured: true,
         products: [],
-        error: msg,
+        error: classified.message,
+        code: classified.code,
         status: upstream.status,
       };
     }
@@ -492,15 +601,18 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
       };
     });
 
-    const result = { configured: true, products, error: null };
+    const result = { configured: true, products, error: null, code: null, status: 200 };
     shopifyCatalogCache = result;
     shopifyCatalogCacheAt = now;
+    shopifyCatalogCacheDomain = config.storeDomain;
     return result;
   } catch (err) {
     return {
       configured: true,
       products: [],
       error: err?.message || 'Could not reach Shopify.',
+      code: err?.code || 'SHOPIFY_UPSTREAM_UNREACHABLE',
+      status: err?.status || 502,
     };
   }
 }

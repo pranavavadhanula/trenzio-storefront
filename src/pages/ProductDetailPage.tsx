@@ -58,7 +58,7 @@ const SIZE_DETAILS: Record<string, { chest: string; length: string; fit: string;
 export const ProductDetailPage: React.FC = () => {
   const { id, '*': splat } = useParams<{ id?: string; '*'?: string }>();
   const navigate = useNavigate();
-  const { products, addToCart, formatPrice, isWishlisted, toggleWishlist, setIsCartOpen, user } = useShop();
+  const { products, isLoadingProducts, addToCart, formatPrice, isWishlisted, toggleWishlist, setIsCartOpen, user } = useShop();
 
   const decodedId = useMemo(() => {
     const raw = id || splat || '';
@@ -69,7 +69,11 @@ export const ProductDetailPage: React.FC = () => {
     }
   }, [id, splat]);
 
-  const product = products.find((p) => p.id === decodedId || p.handle === decodedId) || products[0];
+  const product = useMemo(() => {
+    if (!products.length) return undefined;
+    if (!decodedId) return products[0];
+    return products.find((p) => p.id === decodedId || p.handle === decodedId);
+  }, [products, decodedId]);
 
   // Pick signature initial colorway (Black, Ivory, or first color)
   const initialColor = useMemo(() => {
@@ -163,18 +167,41 @@ export const ProductDetailPage: React.FC = () => {
     setZoomScale((prev) => Math.min(4.0, Math.max(1.8, parseFloat((prev + delta).toFixed(1)))));
   };
 
-  // Sync initial color and pick first available variant if current selection is out of stock
-  useEffect(() => {
-    setSelectedColor(initialColor);
+  // Active color: hovered color takes precedence for instant live preview
+  const activeColor = hoveredColor || selectedColor;
+
+  // All hooks must execute unconditionally on every render (before any early returns)
+  const matchedCurrentVariant = useMemo(() => {
     const variants = product?.variants || [];
-    if (variants.length > 0) {
-      const firstAvail = variants.find((v) => v.available !== false);
-      if (firstAvail) {
-        setSelectedColor(firstAvail.color);
-        setSelectedSize(firstAvail.size);
-      }
+    if (!variants.length) return null;
+    return (
+      variants.find(
+        (v) =>
+          (v.color || '').toLowerCase() === activeColor.toLowerCase() &&
+          (v.size || '').toLowerCase() === selectedSize.toLowerCase()
+      ) || null
+    );
+  }, [product?.variants, activeColor, selectedSize]);
+
+  // Sync initial color and pick first available variant when product resolves or changes
+  useEffect(() => {
+    setHoveredColor(null);
+    setActiveGalleryIndex(0);
+    setIsLightboxOpen(false);
+    if (!product) return;
+
+    const variants = product.variants || [];
+    const firstAvail = variants.find((v) => v.available !== false);
+    if (firstAvail) {
+      setSelectedColor(firstAvail.color || initialColor);
+      setSelectedSize(firstAvail.size || sortedSizes[0] || 'M');
+      return;
     }
-  }, [product?.id, initialColor]);
+
+    setSelectedColor(initialColor);
+    const preferredSize = sortedSizes.find((s) => s.toUpperCase() === 'M') || sortedSizes[0] || 'M';
+    setSelectedSize(preferredSize);
+  }, [product?.id, initialColor, sortedSizes]);
 
   // Preload all color variants into browser cache
   useEffect(() => {
@@ -192,6 +219,23 @@ export const ProductDetailPage: React.FC = () => {
     }
   }, [product?.variants]);
 
+  if (isLoadingProducts && !product) {
+    return (
+      <div className="min-h-[70vh] py-12 max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 bg-[#F4F1EA] text-[#171717]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 animate-pulse">
+          <div className="lg:col-span-7 aspect-[4/5] bg-[#DDD8CE]/50 border border-[#DDD8CE]" />
+          <div className="lg:col-span-5 space-y-6 pt-4">
+            <div className="h-3 w-32 bg-[#DDD8CE]/70" />
+            <div className="h-10 w-3/4 bg-[#DDD8CE]/70" />
+            <div className="h-7 w-28 bg-[#DDD8CE]/70" />
+            <div className="h-24 w-full bg-[#DDD8CE]/50" />
+            <div className="h-12 w-full bg-[#DDD8CE]/70" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!product) {
     return (
       <div className="min-h-[70vh] flex flex-col items-center justify-center p-8 text-center bg-[#F4F1EA] text-[#171717]">
@@ -207,44 +251,33 @@ export const ProductDetailPage: React.FC = () => {
   }
 
   const isSaved = isWishlisted(product.id);
-
-  // Active color: hovered color takes precedence for instant live preview
-  const activeColor = hoveredColor || selectedColor;
+  const productColors = Array.isArray(product.colors) ? product.colors : [];
+  const primaryImage = product.images?.primary || '/images/products/black.png';
+  const secondaryImage = product.images?.secondary;
+  const detailImage = product.images?.detail;
 
   // Dynamic variant mockups for Printrove & custom garments
   const variantForColor = product.variants?.find(
-    (v: any) => v.color?.toLowerCase() === activeColor.toLowerCase() && (v.mockupFront || v.mockupBack)
+    (v: any) => (v.color || '').toLowerCase() === activeColor.toLowerCase() && (v.mockupFront || v.mockupBack)
   );
   const colorMockupFront = (variantForColor as any)?.mockupFront;
   const colorMockupBack = (variantForColor as any)?.mockupBack;
 
   const colorMappedImage =
     colorMockupFront ||
-    (product.id.startsWith('printrove-')
-      ? product.images.primary
-      : COLOR_IMAGE_MAP[activeColor] || product.images.primary);
+    (product.id?.startsWith('printrove-')
+      ? primaryImage
+      : COLOR_IMAGE_MAP[activeColor] || primaryImage);
 
   const galleryImages = [
     colorMappedImage,
-    colorMockupBack || (product.images.secondary !== product.images.primary ? product.images.secondary : null),
-    product.images.detail !== product.images.primary && product.images.detail !== colorMappedImage
-      ? product.images.detail
+    colorMockupBack || (secondaryImage && secondaryImage !== primaryImage ? secondaryImage : null),
+    detailImage && detailImage !== primaryImage && detailImage !== colorMappedImage
+      ? detailImage
       : null,
   ].filter(Boolean) as string[];
 
   const displayedImage = galleryImages[activeGalleryIndex] || colorMappedImage;
-
-  const matchedCurrentVariant = useMemo(() => {
-    const variants = product?.variants || [];
-    if (!variants.length) return null;
-    return (
-      variants.find(
-        (v) =>
-          v.color.toLowerCase() === activeColor.toLowerCase() &&
-          v.size.toLowerCase() === selectedSize.toLowerCase()
-      ) || null
-    );
-  }, [product?.variants, activeColor, selectedSize]);
 
   const isSelectedVariantUnavailable = matchedCurrentVariant
     ? matchedCurrentVariant.available === false
@@ -271,8 +304,8 @@ export const ProductDetailPage: React.FC = () => {
     setCheckoutError(null);
     const matchedVariant = matchedCurrentVariant || product.variants?.find(
       (v) =>
-        v.size.toLowerCase() === selectedSize.toLowerCase() &&
-        v.color.toLowerCase() === selectedColor.toLowerCase()
+        (v.size || '').toLowerCase() === selectedSize.toLowerCase() &&
+        (v.color || '').toLowerCase() === selectedColor.toLowerCase()
     );
     try {
       const result = await startRazorpayCheckout({
@@ -553,7 +586,7 @@ export const ProductDetailPage: React.FC = () => {
               </span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {product.colors.map((color) => {
+              {productColors.map((color) => {
                 const isSelected = selectedColor === color.name;
                 const isHovered = hoveredColor === color.name;
                 return (
@@ -607,8 +640,8 @@ export const ProductDetailPage: React.FC = () => {
                 const detail = SIZE_DETAILS[size.toUpperCase()];
                 const sizeVariant = product.variants?.find(
                   (v) =>
-                    v.color.toLowerCase() === activeColor.toLowerCase() &&
-                    v.size.toUpperCase() === size.toUpperCase()
+                    (v.color || '').toLowerCase() === activeColor.toLowerCase() &&
+                    (v.size || '').toUpperCase() === size.toUpperCase()
                 );
                 const variantAvailable = sizeVariant ? sizeVariant.available !== false : product.inStock !== false;
                 return (
@@ -867,7 +900,7 @@ export const ProductDetailPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <span className="text-xs uppercase tracking-wider text-white/60">Color:</span>
               <div className="flex items-center gap-1.5 flex-wrap">
-                {product.colors.map((c) => (
+                {productColors.map((c) => (
                   <button
                     key={c.name}
                     onClick={() => {

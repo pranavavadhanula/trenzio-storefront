@@ -110,7 +110,7 @@ const ShopContext = createContext<ShopContextType | undefined>(undefined);
 
 export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [products, setProducts] = useState<Product[]>([]);
-  const [isLoadingProducts, setIsLoadingProducts] = useState(false);
+  const [isLoadingProducts, setIsLoadingProducts] = useState(true);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     const saved = localStorage.getItem('trevori_cart') || localStorage.getItem('trenzio_cart');
@@ -204,9 +204,30 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isSyncingPrintrove, setIsSyncingPrintrove] = useState(false);
   const lastCatalogFetchRef = useRef(0);
 
-  const loadMergedCatalog = async (silent = false) => {
+  const loadMergedCatalog = async (silent = false, force = false) => {
     if (!silent) setIsLoadingProducts(true);
     try {
+      // Load the merged Printrove + Shopify catalog from the server endpoint first
+      // so missing or unavailable Shopify store config degrades cleanly via Printrove
+      // without firing redundant failing /api/shopify/graphql browser requests.
+      try {
+        const endpoint = force ? '/api/products?refresh=true' : '/api/products';
+        const response = await fetch(endpoint, {
+          headers: { Accept: 'application/json' },
+        });
+        if (response.ok) {
+          const data = await response.json();
+          if (Array.isArray(data?.products)) {
+            lastCatalogFetchRef.current = Date.now();
+            setProducts(data.products);
+            setAICatalog(data.products);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to legacy separate catalog endpoints
+      }
+
       const [shopifyLive, printroveLive] = await Promise.all([
         fetchShopifyProducts().catch(() => []),
         fetchPrintroveProducts().catch(() => []),
@@ -256,8 +277,8 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const refreshProducts = async () => {
-    await loadMergedCatalog(false);
+  const refreshProducts = async (force = false) => {
+    await loadMergedCatalog(false, force);
   };
 
   const syncPrintrove = async (): Promise<{
@@ -274,7 +295,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const res = await syncPrintroveCatalog();
       if (res && Array.isArray(res.products)) {
-        await refreshProducts();
+        await refreshProducts(true);
         return {
           productsCount: res.productsCount ?? res.products.length,
           designsCount: res.designsCount ?? 0,

@@ -2006,6 +2006,7 @@ export async function handleApiRequest(req, res) {
       sendJson(res, status >= 400 && status < 600 ? status : 400, {
         error: err.message || 'Request failed.',
         ...(err.code ? { code: err.code } : {}),
+        ...(Array.isArray(err.missing) && err.missing.length > 0 ? { missing: err.missing } : {}),
       });
       return true;
     }

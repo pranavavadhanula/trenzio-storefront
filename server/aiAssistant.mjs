@@ -99,6 +99,7 @@ function sanitizeCatalogItem(item) {
     stockCount: typeof item.stockCount === 'number' ? item.stockCount : undefined,
     occasion: Array.isArray(item.occasion) ? item.occasion.map(String) : [],
     styleTags: Array.isArray(item.styleTags) ? item.styleTags.map(String) : [],
+    ...(item.shopifyProductId ? { shopifyProductId: String(item.shopifyProductId) } : {}),
     variants,
   };
 }
@@ -159,7 +160,13 @@ export async function getLiveServerCatalog(forceRefresh = false) {
       totalCount: combined.length,
       shopifyCount: (shopifyResult.products || []).length,
       shopifyConfigured: Boolean(shopifyResult.configured),
+      shopifyOperational: Boolean(shopifyResult.configured && !shopifyResult.error),
+      shopifyStatus: shopifyResult.status ?? null,
+      shopifyCode: shopifyResult.code ?? null,
       shopifyError: shopifyResult.error || null,
+      ...(Array.isArray(shopifyResult.missingEnv) && shopifyResult.missingEnv.length > 0
+        ? { shopifyMissingEnv: shopifyResult.missingEnv }
+        : {}),
       printroveCount: (printroveProducts || []).length,
       supportedCurrencies: ['INR', 'USD', 'EUR', 'GBP', 'AED'],
     },
