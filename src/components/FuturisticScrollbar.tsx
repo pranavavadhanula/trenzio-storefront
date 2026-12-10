@@ -32,7 +32,7 @@ function isDocumentScrollLocked() {
 }
 
 /**
- * Slim, accessible, futuristic vertical scrollbar anchored to the extreme right
+ * Slim, accessible vertical scrollbar anchored to the extreme right
  * edge of the viewport. Tracks real document scroll metrics, supports smooth thumb
  * dragging, proportional track jumping, dynamic layout updates, and keyboard
  * navigation without interfering with 3D canvas interactions.
@@ -398,7 +398,7 @@ export const FuturisticScrollbar: React.FC = () => {
         visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}
     >
-      {/* Dark transparent futuristic track */}
+      {/* Subtle neutral track that follows the document scroll position */}
       <div
         ref={trackRailRef}
         data-scrollbar-track="true"
@@ -406,7 +406,7 @@ export const FuturisticScrollbar: React.FC = () => {
           active ? 'w-[8px] sm:w-[9px] trevori-scrollbar-track-active' : 'w-[6px] sm:w-[7px]'
         }`}
       >
-        {/* Electric-blue & neon-cyan proportional thumb */}
+        {/* Proportional thumb; movement and drag handling remain in sync with document scroll */}
         <div
           ref={thumbRef}
           data-scrollbar-thumb="true"
@@ -421,7 +421,6 @@ export const FuturisticScrollbar: React.FC = () => {
             active ? 'trevori-scrollbar-thumb-active' : ''
           }`}
         >
-          <span className="pointer-events-none absolute inset-x-[1px] top-1.5 bottom-1.5 rounded-full bg-gradient-to-b from-[#eaf7ff]/70 via-[#42e9ff]/25 to-[#eaf7ff]/60 opacity-80" />
         </div>
       </div>
     </div>

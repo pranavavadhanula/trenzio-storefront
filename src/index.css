@@ -37,74 +37,46 @@ body::-webkit-scrollbar {
   }
 
   /* Refined minimal scrollbar for nested scrollable containers */
+  * {
+    scrollbar-color: rgba(112, 107, 100, 0.52) rgba(112, 107, 100, 0.1);
+    scrollbar-width: thin;
+  }
   ::-webkit-scrollbar {
     width: 5px;
     height: 5px;
   }
   ::-webkit-scrollbar-track {
-    background: rgba(6, 16, 26, 0.08);
+    background: rgba(112, 107, 100, 0.1);
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(23, 72, 255, 0.45);
+    background: rgba(112, 107, 100, 0.52);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(66, 233, 255, 0.75);
+    background: #171717;
   }
 }
 
 /* ------------------------------------------------------------- */
-/* Futuristic Electric-Blue & Neon-Cyan Right-Side Scrollbar     */
+/* Minimal Trevori document scrollbar                            */
 /* ------------------------------------------------------------- */
-@keyframes trevoriScrollbarGlow {
-  0%,
-  100% {
-    box-shadow:
-      0 0 10px rgba(66, 233, 255, 0.8),
-      0 0 22px rgba(23, 72, 255, 0.6),
-      inset 0 0 5px rgba(234, 247, 255, 0.65);
-    filter: brightness(1.04);
-  }
-  50% {
-    box-shadow:
-      0 0 16px rgba(66, 233, 255, 0.98),
-      0 0 32px rgba(23, 72, 255, 0.78),
-      inset 0 0 7px rgba(255, 255, 255, 0.85);
-    filter: brightness(1.16);
-  }
-}
-
 .trevori-scrollbar-track {
-  background: rgba(6, 16, 26, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow:
-    0 0 0 1px rgba(66, 233, 255, 0.24),
-    inset 0 0 8px rgba(4, 10, 18, 0.85),
-    0 0 8px rgba(6, 16, 26, 0.25);
+  background: rgba(112, 107, 100, 0.12);
 }
 
 .trevori-scrollbar-track-active,
 [data-futuristic-scrollbar]:focus-visible .trevori-scrollbar-track {
-  background: rgba(6, 16, 26, 0.78);
-  box-shadow:
-    0 0 0 1px rgba(66, 233, 255, 0.58),
-    inset 0 0 10px rgba(4, 10, 18, 0.92),
-    0 0 12px rgba(66, 233, 255, 0.3);
+  background: rgba(112, 107, 100, 0.2);
 }
 
 .trevori-scrollbar-thumb {
-  background: linear-gradient(180deg, #42e9ff 0%, #1748ff 52%, #42e9ff 100%);
-  box-shadow:
-    0 0 8px rgba(66, 233, 255, 0.52),
-    0 0 16px rgba(23, 72, 255, 0.38),
-    inset 0 0 3px rgba(234, 247, 255, 0.55);
-  transition: box-shadow 0.22s ease, filter 0.22s ease;
+  background: rgba(112, 107, 100, 0.72);
+  transition: background-color 0.18s ease;
 }
 
 .trevori-scrollbar-thumb-active,
 [data-futuristic-scrollbar]:focus-visible .trevori-scrollbar-thumb {
-  animation: trevoriScrollbarGlow 1.9s ease-in-out infinite;
+  background: #171717;
 }
 
 /* Subtle editorial marquee */
@@ -405,10 +377,6 @@ body::-webkit-scrollbar {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .trevori-scrollbar-thumb-active,
-  [data-futuristic-scrollbar]:focus-visible .trevori-scrollbar-thumb {
-    animation: none !important;
-  }
   .auth-ken-burns,
   .auth-float-soft,
   .auth-light-sweep,
