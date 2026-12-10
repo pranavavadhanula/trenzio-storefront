@@ -158,27 +158,31 @@ export const Navbar: React.FC = () => {
           <div className="flex items-center justify-end gap-1 sm:gap-3 shrink-0 ml-auto z-10">
             {/* Desktop Search Bar on Right: Wide & Uncongested */}
             <div className="w-64 lg:w-72 xl:w-80 hidden lg:block">
-              <form onSubmit={handleSearchSubmit} className="relative w-full">
+              <form
+                onSubmit={handleSearchSubmit}
+                className="flex h-[38px] w-full min-w-0 items-center gap-1 border border-[#DDD8CE] bg-white px-1.5 transition-colors focus-within:border-[#171717]"
+              >
+                <Search className="ml-1 h-4 w-4 shrink-0 text-[#706B64]" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search shirts, hoodies, cargos..."
-                  className="w-full bg-[#FFFFFF] text-[#171717] placeholder-[#706B64]/80 text-xs sm:text-sm pl-9 pr-20 py-2 border border-[#DDD8CE] focus:border-[#171717] focus:outline-none transition-all shadow-none"
+                  className="h-full min-w-0 flex-1 bg-transparent px-1 text-xs text-[#171717] placeholder-[#706B64]/80 focus:outline-none sm:text-sm"
                 />
-                <Search className="w-4 h-4 text-[#706B64] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-16 top-1/2 -translate-y-1/2 text-[9px] text-[#706B64] hover:text-[#171717] uppercase tracking-wider px-1"
+                    aria-label="Clear search"
+                    className="shrink-0 whitespace-nowrap px-1.5 py-1 text-[9px] uppercase tracking-wider text-[#706B64] hover:text-[#171717]"
                   >
                     Clear
                   </button>
                 )}
                 <button
                   type="submit"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 px-3 py-1 bg-[#171717] hover:bg-[#333333] text-white text-[9px] uppercase tracking-widest font-medium transition-colors cursor-pointer"
+                  className="mr-0.5 shrink-0 whitespace-nowrap bg-[#171717] px-2.5 py-1 text-[9px] font-medium uppercase tracking-widest text-white transition-colors hover:bg-[#333333] cursor-pointer"
                 >
                   Search
                 </button>
@@ -242,18 +246,31 @@ export const Navbar: React.FC = () => {
 
         {/* Mobile Search Bar (Directly below main header bar) */}
         <div className="md:hidden pb-3">
-          <form onSubmit={handleSearchSubmit} className="relative w-full">
+          <form
+            onSubmit={handleSearchSubmit}
+            className="flex h-[34px] w-full min-w-0 items-center gap-0.5 border border-[#DDD8CE] bg-white px-1 transition-colors focus-within:border-[#171717]"
+          >
+            <Search className="ml-1 h-3.5 w-3.5 shrink-0 text-[#706B64]" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search shirts, hoodies, cargo pants..."
-              className="w-full bg-[#FFFFFF] text-[#171717] placeholder-[#706B64]/70 text-xs pl-9 pr-16 py-2 border border-[#DDD8CE] focus:border-[#171717] focus:outline-none"
+              className="h-full min-w-0 flex-1 bg-transparent px-1 text-xs text-[#171717] placeholder-[#706B64]/70 focus:outline-none"
             />
-            <Search className="w-3.5 h-3.5 text-[#706B64] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="shrink-0 whitespace-nowrap px-1 py-1 text-[9px] uppercase tracking-wide text-[#706B64] hover:text-[#171717]"
+              >
+                Clear
+              </button>
+            )}
             <button
               type="submit"
-              className="absolute right-1 top-1/2 -translate-y-1/2 px-2.5 py-1 bg-[#171717] text-white text-[9px] uppercase tracking-wider font-medium"
+              className="shrink-0 whitespace-nowrap bg-[#171717] px-2.5 py-1 text-[9px] font-medium uppercase tracking-wider text-white"
             >
               Go
             </button>
