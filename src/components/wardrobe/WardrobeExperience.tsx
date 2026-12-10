@@ -159,7 +159,7 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
       data-drawer-left={leftDrawerOpen ? 'true' : 'false'}
       data-drawer-right={rightDrawerOpen ? 'true' : 'false'}
       data-auto-rotating={autoRotating ? 'true' : 'false'}
-      className="relative h-[clamp(420px,64svh,calc(100svh-var(--trevori-nav-h,0px)))] sm:h-[calc(100svh-var(--trevori-nav-h,0px))] sm:min-h-[min(560px,calc(100svh-var(--trevori-nav-h,0px)))] w-full overflow-hidden bg-[#06101a]"
+      className="relative h-[clamp(420px,64svh,calc(100svh-var(--trevori-nav-h,0px)))] sm:h-[calc(100svh-var(--trevori-nav-h,0px))] sm:min-h-[min(560px,calc(100svh-var(--trevori-nav-h,0px)))] w-full overflow-hidden bg-[#F4F1EA]"
     >
       <div
         ref={containerRef}
@@ -199,12 +199,12 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
         )}
 
         {failure && !useGrid && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#06101a] px-6 text-center" role="alert">
-            <div className="max-w-sm border border-[#39566e] bg-[#0b1724] p-6 shadow-[0_18px_50px_rgba(60,48,34,0.14)]">
-              <p className="font-serif text-lg text-[#eaf7ff]">The 3D wardrobe could not load.</p>
-              <p className="mt-2 text-xs text-[#9bb0c5]">{failure}</p>
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#F4F1EA] px-6 text-center" role="alert">
+            <div className="max-w-sm border border-[#DDD8CE] bg-white p-6 text-[#171717] shadow-[0_18px_50px_rgba(60,48,34,0.14)]">
+              <p className="font-serif text-lg text-[#171717]">The 3D wardrobe could not load.</p>
+              <p className="mt-2 text-xs text-[#706B64]">{failure}</p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                <button type="button" onClick={retryScene} className="border border-[#eaf7ff] bg-[#eaf7ff] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#06101a]">
+                <button type="button" onClick={retryScene} className="border border-[#171717] bg-[#171717] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-white">
                   Retry wardrobe
                 </button>
                 <button
@@ -213,7 +213,7 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
                     setFailure(null);
                     setUseGrid(true);
                   }}
-                  className="border border-[#39566e] bg-[#101a26] px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#b9c9d8]"
+                  className="border border-[#DDD8CE] bg-white px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#171717]"
                 >
                   Grid view
                 </button>
@@ -226,7 +226,7 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
           <div className="h-full overflow-y-auto pb-6">
             {!webglAvailable && (
               <div className="relative z-40 mx-auto mb-2 max-w-md px-4 sm:px-6" role="status">
-                <p className="border border-[#39566e] bg-[#0b1724] px-4 py-3 text-center text-xs text-[#9bb0c5]">
+                <p className="border border-[#DDD8CE] bg-white px-4 py-3 text-center text-xs text-[#706B64]">
                   3D preview is unavailable in this browser.
                 </p>
               </div>
@@ -237,17 +237,17 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
 
         {/* Selected piece detail card */}
         {show3D && selected && (
-          <div className="absolute inset-x-3 bottom-3 z-20 border border-[#39566e] bg-[#0b1724]/95 shadow-[0_18px_60px_rgba(60,48,34,0.22)] backdrop-blur-md sm:inset-x-auto sm:bottom-5 sm:left-5 sm:w-[360px]">
+          <div className="absolute inset-x-3 bottom-3 z-20 border border-[#DDD8CE] bg-white/95 text-[#171717] shadow-[0_18px_60px_rgba(60,48,34,0.18)] backdrop-blur-md sm:inset-x-auto sm:bottom-5 sm:left-5 sm:w-[360px]">
             <button
               type="button"
               onClick={() => setSelectedId(null)}
               aria-label="Close piece details"
-              className="absolute right-2 top-2 z-10 p-1 text-[#9bb0c5] transition-colors hover:text-[#eaf7ff]"
+              className="absolute right-2 top-2 z-10 p-1 text-[#706B64] transition-colors hover:text-[#171717]"
             >
               <X className="h-4 w-4" />
             </button>
             <div className="flex gap-3 p-3 sm:gap-4 sm:p-4">
-              <div className="h-28 w-24 shrink-0 overflow-hidden bg-[#101a26] sm:h-32 sm:w-28">
+              <div className="h-28 w-24 shrink-0 overflow-hidden bg-[#F4F1EA] sm:h-32 sm:w-28">
                 {selected.images?.primary ? (
                   <img
                     src={selected.images.primary}
@@ -261,15 +261,15 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
                 ) : null}
               </div>
               <div className="min-w-0 flex-1 pr-6">
-                <p className="text-[9px] font-semibold uppercase tracking-[0.26em] text-[#42e9ff]">
+                <p className="text-[9px] font-semibold uppercase tracking-[0.26em] text-[#8A6741]">
                   {selected.category} &middot; {selected.gender}
                 </p>
-                <h3 className="mt-1 truncate font-serif text-lg leading-tight text-[#eaf7ff]">
+                <h3 className="mt-1 truncate font-serif text-lg leading-tight text-[#171717]">
                   {selected.name}
                 </h3>
-                <p className="mt-1 text-xs text-[#b9c9d8]">{formatPrice(selected.priceINR)}</p>
+                <p className="mt-1 text-xs text-[#706B64]">{formatPrice(selected.priceINR)}</p>
                 {selected.sizes?.length ? (
-                  <p className="mt-2 text-[10px] uppercase tracking-[0.14em] text-[#9bb0c5]">
+                  <p className="mt-2 text-[10px] uppercase tracking-[0.14em] text-[#706B64]">
                     Sizes {selected.sizes.slice(0, 6).join(' / ')}
                   </p>
                 ) : null}
@@ -287,7 +287,7 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
                 ) : null}
                 <Link
                   to={`/products/${selected.id}`}
-                  className="mt-3 inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#eaf7ff] underline decoration-[#42e9ff] decoration-1 underline-offset-4 transition-colors hover:text-[#36d8ef]"
+                  className="mt-3 inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#171717] underline decoration-[#A27A4C] decoration-1 underline-offset-4 transition-colors hover:text-[#8A6741]"
                 >
                   View full details <span aria-hidden="true">&rarr;</span>
                 </Link>

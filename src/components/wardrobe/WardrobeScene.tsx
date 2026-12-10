@@ -10,18 +10,18 @@ import {
 } from '@react-three/drei';
 import type { Product } from '../../types';
 
-const OBSIDIAN = '#080d14';
-const OBSIDIAN_PANEL = '#101a26';
-const COBALT = '#1748ff';
-const CYAN = '#42e9ff';
-const TITANIUM = '#c5d0d8';
-const TITANIUM_DARK = '#657782';
-const INTERIOR = '#0b1520';
-const FLOOR = '#06101a';
-const WALL = '#07121d';
-const GLASS_CLOSED_TINT = new THREE.Color('#123443');
-const GLASS_HOVER_TINT = new THREE.Color('#2c8295');
-const GLASS_OPEN_TINT = new THREE.Color('#baf8ff');
+const OBSIDIAN = '#b8aa95';
+const OBSIDIAN_PANEL = '#a69781';
+const COBALT = '#a27a4c';
+const CYAN = '#c5a477';
+const TITANIUM = '#e5dfd4';
+const TITANIUM_DARK = '#aa9c88';
+const INTERIOR = '#ded5c7';
+const FLOOR = '#e2dacd';
+const WALL = '#f4f1ea';
+const GLASS_CLOSED_TINT = new THREE.Color('#8c8172');
+const GLASS_HOVER_TINT = new THREE.Color('#b39b7b');
+const GLASS_OPEN_TINT = new THREE.Color('#f5ead7');
 
 /** One shared, low-contrast brushed-metal albedo keeps the structure tactile without wood grain. */
 function createBrushedMetalTexture() {
@@ -459,7 +459,7 @@ function SlidingGlassDoor({
       trail.current.visible = t < 0.98;
     }
     if (trailMaterial.current) {
-      trailMaterial.current.emissiveIntensity = 1.1 + (0.65 + Math.sin(clock.elapsedTime * 2.2 + index) * 0.35) * 1.1;
+      trailMaterial.current.emissiveIntensity = 0.18 + (0.65 + Math.sin(clock.elapsedTime * 2.2 + index) * 0.35) * 0.12;
     }
   });
 
@@ -494,7 +494,7 @@ function SlidingGlassDoor({
       <RoundedBox args={[DOOR_WIDTH, DOOR_HEIGHT, 0.026]} radius={0.018} smoothness={3} position={[0, DOOR_CENTER_Y, 0]} castShadow>
         <meshPhysicalMaterial
           ref={glass}
-          color="#123443"
+          color="#8c8172"
           transparent
           opacity={0.46}
           roughness={0.16}
@@ -517,7 +517,7 @@ function SlidingGlassDoor({
           </mesh>
           <mesh position={[side * (DOOR_WIDTH / 2 - 0.06), DOOR_CENTER_Y, 0.05]}>
             <boxGeometry args={[0.009, DOOR_HEIGHT - 0.12, 0.018]} />
-            <meshStandardMaterial color={COBALT} metalness={0.62} roughness={0.24} emissive={COBALT} emissiveIntensity={0.42} />
+            <meshStandardMaterial color={COBALT} metalness={0.32} roughness={0.34} />
           </mesh>
         </group>
       ))}
@@ -532,7 +532,7 @@ function SlidingGlassDoor({
       </RoundedBox>
       <mesh ref={trail} position={[0.51, DOOR_CENTER_Y, 0.06]}>
         <boxGeometry args={[0.012, 0.16, 0.018]} />
-        <meshStandardMaterial ref={trailMaterial} color={CYAN} emissive={CYAN} emissiveIntensity={1.8} />
+        <meshStandardMaterial ref={trailMaterial} color={CYAN} emissive={CYAN} emissiveIntensity={0.22} />
       </mesh>
     </group>
   );
@@ -608,7 +608,7 @@ function Drawer({
       </mesh>
       <mesh position={[0, -0.118, DRAWER_BOX_Z]}>
         <boxGeometry args={[DRAWER_BOX_WIDTH - 0.1, 0.014, DRAWER_BOX_DEPTH - 0.08]} />
-        <meshStandardMaterial color="#101a26" roughness={0.92} />
+        <meshStandardMaterial color="#eee8dd" roughness={0.92} />
       </mesh>
       {/* Folded atelier accessory accent inside each drawer */}
       <RoundedBox
@@ -617,7 +617,7 @@ function Drawer({
         smoothness={2}
         position={[-0.3, -0.082, DRAWER_BOX_Z + 0.05]}
       >
-        <meshStandardMaterial color="#9fb4c2" roughness={0.54} metalness={0.24} />
+        <meshStandardMaterial color="#c8bca9" roughness={0.54} metalness={0.12} />
       </RoundedBox>
       <RoundedBox
         args={[0.44, 0.048, 0.32]}
@@ -625,7 +625,7 @@ function Drawer({
         smoothness={2}
         position={[0.3, -0.085, DRAWER_BOX_Z + 0.06]}
       >
-        <meshStandardMaterial color="#07121d" roughness={0.88} />
+        <meshStandardMaterial color="#d9d0c2" roughness={0.88} />
       </RoundedBox>
       {[-1, 1].map((side) => (
         <mesh key={side} position={[side * (DRAWER_BOX_WIDTH / 2 - 0.02), -0.02, DRAWER_BOX_Z]} castShadow>
@@ -646,7 +646,7 @@ function Drawer({
         position={[0, 0, DRAWER_FRONT_Z]}
         castShadow
       >
-        <meshPhysicalMaterial map={surfaceTexture} color={hovered ? '#122238' : OBSIDIAN} roughness={0.4} metalness={0.015} clearcoat={0.15} clearcoatRoughness={0.36} />
+        <meshPhysicalMaterial map={surfaceTexture} color={hovered ? '#e5dac8' : OBSIDIAN} roughness={0.4} metalness={0.015} clearcoat={0.15} clearcoatRoughness={0.36} />
       </RoundedBox>
       <RoundedBox
         args={[DRAWER_WIDTH - 0.18, DRAWER_HEIGHT - 0.12, 0.015]}
@@ -654,7 +654,7 @@ function Drawer({
         smoothness={2}
         position={[0, 0, DRAWER_FRONT_Z + 0.025]}
       >
-        <meshPhysicalMaterial map={surfaceTexture} color={hovered ? '#1748ff' : OBSIDIAN_PANEL} roughness={0.45} metalness={0.015} clearcoat={0.1} clearcoatRoughness={0.4} />
+        <meshPhysicalMaterial map={surfaceTexture} color={hovered ? '#d9c4a4' : OBSIDIAN_PANEL} roughness={0.45} metalness={0.015} clearcoat={0.1} clearcoatRoughness={0.4} />
       </RoundedBox>
 
       {/* Brushed titanium drawer pull + standoffs */}
@@ -770,7 +770,7 @@ function WardrobeFrame({
         {[-1.02, -0.34, 0.34, 1.02].map((x, index) => (
           <mesh key={x} position={[x, 1.72, -0.675]}>
             <boxGeometry args={[0.5, 2.7, 0.018]} />
-            <meshStandardMaterial color={index % 2 === 0 ? '#111e2b' : '#0c1722'} metalness={0.46} roughness={0.34} />
+            <meshStandardMaterial color={index % 2 === 0 ? '#e7dfd2' : '#ded5c7'} metalness={0.08} roughness={0.54} />
           </mesh>
         ))}
 
@@ -782,23 +782,23 @@ function WardrobeFrame({
 
         {/* Main interior divider shelf separating upper doors and lower drawers */}
         <RoundedBox args={[3.26, 0.05, 1.42]} radius={0.01} smoothness={2} position={[0, 0.675, 0.02]} castShadow>
-          <meshPhysicalMaterial map={surfaceTexture} color={OBSIDIAN_PANEL} roughness={0.28} metalness={0.66} clearcoat={0.35} clearcoatRoughness={0.18} />
+          <meshPhysicalMaterial map={surfaceTexture} color={OBSIDIAN_PANEL} roughness={0.38} metalness={0.12} clearcoat={0.24} clearcoatRoughness={0.32} />
         </RoundedBox>
         <mesh position={[0, 0.675, 0.74]}>
           <boxGeometry args={[3.24, 0.045, 0.022]} />
-          <meshStandardMaterial color={CYAN} metalness={0.35} roughness={0.24} emissive={CYAN} emissiveIntensity={1.35} />
+          <meshStandardMaterial color={CYAN} metalness={0.18} roughness={0.36} />
         </mesh>
 
         {/* Upper interior storage shelf above hanging rail */}
         <RoundedBox args={[3.26, 0.045, 0.74]} radius={0.01} smoothness={2} position={[0, 2.58, -0.32]} castShadow>
-          <meshPhysicalMaterial map={surfaceTexture} color={OBSIDIAN_PANEL} roughness={0.24} metalness={0.62} clearcoat={0.55} clearcoatRoughness={0.12} />
+          <meshPhysicalMaterial map={surfaceTexture} color={OBSIDIAN_PANEL} roughness={0.34} metalness={0.14} clearcoat={0.35} clearcoatRoughness={0.24} />
         </RoundedBox>
         <mesh position={[0, 2.575, 0.055]}>
           <boxGeometry args={[3.24, 0.03, 0.018]} />
-          <meshStandardMaterial color={COBALT} metalness={0.4} roughness={0.2} emissive={COBALT} emissiveIntensity={0.8} />
+          <meshStandardMaterial color={COBALT} metalness={0.22} roughness={0.34} />
         </mesh>
 
-        {/* Concealed dual sliding tracks and soft cyan shelf-edge illumination */}
+        {/* Concealed dual sliding tracks and subtle warm shelf-edge detail */}
         {[0.76, 0.84].map((z, index) => (
           <mesh key={`track-${index}`} position={[0, 3.19 - index * 0.035, z]}>
             <boxGeometry args={[4.8, 0.018, 0.045]} />
@@ -807,34 +807,34 @@ function WardrobeFrame({
         ))}
         <mesh position={[0, 2.548, 0.055]}>
           <boxGeometry args={[3.18, 0.012, 0.018]} />
-          <meshStandardMaterial color={CYAN} emissive={CYAN} emissiveIntensity={1.15} />
+          <meshStandardMaterial color={CYAN} />
         </mesh>
 
         {/* Floating sneaker platforms and dedicated handbag/accessory bays. */}
         {[-1, 1].map((side) => (
           <group key={`showcase-bay-${side}`} position={[side * 1.28, 0, -0.08]} onClick={(event) => event.stopPropagation()}>
             <RoundedBox args={[0.62, 0.025, 0.62]} radius={0.012} smoothness={2} position={[0, 1.02, 0]}>
-              <meshPhysicalMaterial color="#8fefff" transparent opacity={0.3} transmission={0.4} thickness={0.025} roughness={0.16} metalness={0.18} />
+              <meshPhysicalMaterial color="#eadfce" transparent opacity={0.3} transmission={0.4} thickness={0.025} roughness={0.24} metalness={0.08} />
             </RoundedBox>
             <mesh position={[0, 1.0, 0.31]}>
               <boxGeometry args={[0.56, 0.012, 0.018]} />
-              <meshStandardMaterial color={CYAN} emissive={CYAN} emissiveIntensity={0.9} />
+              <meshStandardMaterial color={CYAN} />
             </mesh>
             <group position={[0, 1.14, 0.015]} rotation={[0, side < 0 ? 0.12 : -0.12, 0]}>
               <RoundedBox args={[0.49, 0.12, 0.24]} radius={0.045} smoothness={4} castShadow>
-                <meshStandardMaterial color={side < 0 ? '#dce7ef' : '#253d67'} roughness={0.34} metalness={0.18} />
+                <meshStandardMaterial color={side < 0 ? '#e5dfd4' : '#9b8a72'} roughness={0.34} metalness={0.12} />
               </RoundedBox>
               <RoundedBox args={[0.5, 0.035, 0.25]} radius={0.014} smoothness={3} position={[0, -0.055, 0]}>
-                <meshStandardMaterial color="#9eb4c1" roughness={0.42} metalness={0.22} />
+                <meshStandardMaterial color="#c8bca9" roughness={0.42} metalness={0.12} />
               </RoundedBox>
             </group>
             {side < 0 ? (
               <group position={[0, 2.05, -0.08]}>
                 <RoundedBox args={[0.58, 0.025, 0.5]} radius={0.012} smoothness={2}>
-                  <meshPhysicalMaterial color="#8fefff" transparent opacity={0.26} transmission={0.38} thickness={0.025} roughness={0.15} metalness={0.16} />
+                  <meshPhysicalMaterial color="#eadfce" transparent opacity={0.26} transmission={0.38} thickness={0.025} roughness={0.24} metalness={0.08} />
                 </RoundedBox>
                 <RoundedBox args={[0.38, 0.32, 0.23]} radius={0.06} smoothness={4} position={[0, 0.2, 0]} castShadow>
-                  <meshPhysicalMaterial color={OBSIDIAN_PANEL} roughness={0.25} metalness={0.58} clearcoat={0.6} />
+                  <meshPhysicalMaterial color={OBSIDIAN_PANEL} roughness={0.34} metalness={0.12} clearcoat={0.35} />
                 </RoundedBox>
                 <mesh position={[0, 0.4, 0]} rotation={[0, 0, Math.PI / 2]}>
                   <torusGeometry args={[0.16, 0.018, 8, 24, Math.PI]} />
@@ -845,12 +845,12 @@ function WardrobeFrame({
               <group position={[0, 2.08, -0.07]}>
                 {[0, 1].map((slot) => (
                   <RoundedBox key={slot} args={[0.22, 0.22, 0.24]} radius={0.018} smoothness={2} position={[(slot - 0.5) * 0.25, 0.12, 0]}>
-                    <meshPhysicalMaterial color={slot ? '#0e1f38' : '#111c2a'} roughness={0.24} metalness={0.62} clearcoat={0.42} />
+                    <meshPhysicalMaterial color={slot ? '#c9bead' : '#ded5c7'} roughness={0.32} metalness={0.12} clearcoat={0.3} />
                   </RoundedBox>
                 ))}
                 <mesh position={[0, 0.25, 0.13]}>
                   <boxGeometry args={[0.5, 0.012, 0.016]} />
-                  <meshStandardMaterial color={COBALT} emissive={COBALT} emissiveIntensity={0.9} />
+                  <meshStandardMaterial color={COBALT} />
                 </mesh>
               </group>
             )}
@@ -873,11 +873,11 @@ function WardrobeFrame({
         {[-1.1, 1.1].map((x) => (
           <mesh key={x} position={[x, 3.12, 0.1]}>
             <boxGeometry args={[0.72, 0.014, 0.034]} />
-            <meshStandardMaterial color="#9ff7ff" emissive={CYAN} emissiveIntensity={0.75} />
+            <meshStandardMaterial color="#eee1cd" emissive={CYAN} emissiveIntensity={0.12} />
           </mesh>
         ))}
-        <pointLight ref={leftInteriorLight} position={[-1.1, 2.88, 0.25]} color={CYAN} intensity={0.12} distance={2.4} decay={2} />
-        <pointLight ref={rightInteriorLight} position={[1.1, 2.88, 0.25]} color="#8baeff" intensity={0.12} distance={2.4} decay={2} />
+        <pointLight ref={leftInteriorLight} position={[-1.1, 2.88, 0.25]} color="#fff0d1" intensity={0.12} distance={2.4} decay={2} />
+        <pointLight ref={rightInteriorLight} position={[1.1, 2.88, 0.25]} color="#fff7e8" intensity={0.12} distance={2.4} decay={2} />
       </group>
 
       {/* Independent Lower Drawers (Left & Right) positioned below the upper doors */}
@@ -1240,31 +1240,25 @@ function StudioEnvironment() {
     if (!ctx) return;
 
     const vertical = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    vertical.addColorStop(0, '#0c1d31');
-    vertical.addColorStop(0.42, '#0a1725');
-    vertical.addColorStop(0.75, '#07121d');
-    vertical.addColorStop(1, '#03080e');
+    vertical.addColorStop(0, '#fffdf8');
+    vertical.addColorStop(0.42, '#f4f1ea');
+    vertical.addColorStop(0.75, '#e9e2d7');
+    vertical.addColorStop(1, '#d8d0c3');
     ctx.fillStyle = vertical;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const cobaltGlow = ctx.createRadialGradient(28, 22, 2, 28, 22, 26);
-    cobaltGlow.addColorStop(0, 'rgba(23, 72, 255, 0.58)');
-    cobaltGlow.addColorStop(1, 'rgba(23, 72, 255, 0)');
-    ctx.fillStyle = cobaltGlow;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const coolGlow = ctx.createRadialGradient(98, 20, 2, 98, 20, 24);
-    coolGlow.addColorStop(0, 'rgba(66, 233, 255, 0.7)');
-    coolGlow.addColorStop(1, 'rgba(66, 233, 255, 0)');
-    ctx.fillStyle = coolGlow;
+    const daylight = ctx.createRadialGradient(30, 15, 2, 30, 15, 42);
+    daylight.addColorStop(0, 'rgba(255, 250, 235, 0.8)');
+    daylight.addColorStop(1, 'rgba(255, 250, 235, 0)');
+    ctx.fillStyle = daylight;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Soft virtual studio panels create controlled highlights without real-time
     // reflection probes or post-processing bloom.
     const keyStrip = ctx.createLinearGradient(46, 0, 70, 0);
-    keyStrip.addColorStop(0, 'rgba(190, 230, 255, 0)');
-    keyStrip.addColorStop(0.5, 'rgba(190, 230, 255, 0.48)');
-    keyStrip.addColorStop(1, 'rgba(190, 230, 255, 0)');
+    keyStrip.addColorStop(0, 'rgba(255, 250, 239, 0)');
+    keyStrip.addColorStop(0.5, 'rgba(255, 250, 239, 0.56)');
+    keyStrip.addColorStop(1, 'rgba(255, 250, 239, 0)');
     ctx.fillStyle = keyStrip;
     ctx.fillRect(46, 0, 24, canvas.height);
 
@@ -1283,7 +1277,7 @@ function StudioEnvironment() {
     const previousEnv = scene.environment;
     const previousIntensity = scene.environmentIntensity;
     scene.environment = envTexture;
-    scene.environmentIntensity = 0.92;
+    scene.environmentIntensity = 0.58;
 
     return () => {
       if (scene.environment === envTexture) {
@@ -1533,8 +1527,8 @@ export function WardrobeScene({
       resize={{ scroll: false, debounce: { scroll: 0, resize: 0 } }}
       camera={{ position: [1.8, 2.0, 8], fov: 40, near: 0.1, far: 80 }}
       fallback={
-        <div className="flex h-full items-center justify-center bg-[#06101a] px-6 text-center" role="alert">
-          <p className="text-xs text-[#9bb0c5]">3D preview is unavailable in this browser.</p>
+        <div className="flex h-full items-center justify-center bg-[#F4F1EA] px-6 text-center" role="alert">
+          <p className="text-xs text-[#706B64]">3D preview is unavailable in this browser.</p>
         </div>
       }
       onCreated={({ gl }) => {
@@ -1549,10 +1543,11 @@ export function WardrobeScene({
       <fog attach="fog" args={[WALL, 15, 40]} />
       <CameraRig bounds={bounds} topInset={topInset} bottomInset={bottomInset} />
 
-      <ambientLight intensity={0.62} color="#afc9dc" />
-      <directionalLight position={[4.5, 6, 5]} intensity={1.65} color="#d9f2ff" />
-      <directionalLight position={[-5, 3.5, 2.5]} intensity={0.82} color="#6d93ff" />
-      <pointLight position={[0, 2.7, 0.35]} intensity={0.62} distance={4.6} color="#42e9ff" />
+      <ambientLight intensity={0.82} color="#fff8eb" />
+      <hemisphereLight args={['#fffdf7', '#cfc4b2', 0.48]} />
+      <directionalLight position={[4.5, 7, 5]} intensity={1.45} color="#fff4dc" />
+      <directionalLight position={[-5, 3.5, 2.5]} intensity={0.52} color="#f3eee5" />
+      <pointLight position={[0, 2.7, 0.35]} intensity={0.2} distance={5.2} color="#fff1d8" />
 
       <group position={[0, 0, 0]}>
         <WardrobeShell
@@ -1605,11 +1600,11 @@ export function WardrobeScene({
           size={1.4}
           speed={0.18}
           opacity={0.28}
-          color="#79eaff"
+          color="#f3e4c9"
         />
       )}
 
-      {/* Minimal dark showroom floor */}
+      {/* Warm stone showroom floor */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
         <planeGeometry args={[120, 120]} />
         <meshStandardMaterial color={FLOOR} roughness={0.96} metalness={0} />
@@ -1617,14 +1612,14 @@ export function WardrobeScene({
 
       <ContactShadows
         position={[0, 0.012, 0.2]}
-        opacity={0.47}
+        opacity={0.3}
         scale={9}
         resolution={192}
         smooth={false}
         blur={2.2}
         far={4}
         frames={1}
-        color="#06101a"
+        color="#766b5b"
       />
 
       <ShowcaseOrbitController
