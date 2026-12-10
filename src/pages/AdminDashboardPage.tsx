@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
-import { authApi, AdminCustomer, AdminOrder, AdminStats, BackupSummary } from '../services/authClient';
+import {
+  authApi,
+  AdminCustomer,
+  AdminOrder,
+  AdminStats,
+  BackupSummary,
+  PrintroveOverview,
+} from '../services/authClient';
 import {
   AlertCircle,
   CheckCircle2,
@@ -88,13 +95,16 @@ function formatDate(value?: string | null) {
 const OrderCard: React.FC<{
   order: AdminOrder;
   onSave: (id: string, patch: Partial<AdminOrder>) => Promise<void>;
-}> = ({ order, onSave }) => {
+  onPrintroveSubmit: (id: string) => Promise<void>;
+  onPrintroveSync: (id: string) => Promise<void>;
+}> = ({ order, onSave, onPrintroveSubmit, onPrintroveSync }) => {
   const [status, setStatus] = useState(order.status);
   const [tracking, setTracking] = useState(order.trackingNumber || '');
   const [address, setAddress] = useState(order.shippingAddress || '');
   const [notes, setNotes] = useState(order.adminNotes || '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [fulfillmentBusy, setFulfillmentBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -182,13 +192,43 @@ const OrderCard: React.FC<{
           </div>
         </div>
         <div>
-          <span className="text-[#8C867D] uppercase tracking-wider text-[10px] block mb-1">Payment</span>
+          <span className="text-[#8C867D] uppercase tracking-wider text-[10px] block mb-1">Payment &amp; Printrove</span>
           <span className="font-mono text-[11px] text-[#171717] block break-all">
             {order.razorpayPaymentId || 'Not captured'}
           </span>
           <span className="text-[10px] text-[#706B64] block mt-1">
             Razorpay order: {order.razorpayOrderId || '—'}
           </span>
+          {order.printroveSubmissionStatus && order.printroveSubmissionStatus !== 'none' && (
+            <div className="mt-2 pt-2 border-t border-[#DDD8CE]/60 space-y-0.5 text-[10px]">
+              <span className="font-mono text-[#171717] block">
+                Printrove: <strong>{order.printroveSubmissionStatus}</strong>
+                {order.printroveOrderNumber ? ` (#${order.printroveOrderNumber})` : ''}
+              </span>
+              {order.printroveStatus && (
+                <span className="text-[#706B64] block">
+                  Fulfillment: {order.printroveStatus}
+                  {order.printroveCourier ? ` · ${order.printroveCourier}` : ''}
+                </span>
+              )}
+              {order.printroveTrackingUrl && (
+                <a
+                  href={order.printroveTrackingUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#171717] underline inline-flex items-center gap-1"
+                >
+                  Live courier tracking <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              )}
+              {order.printroveLastError && (
+                <span className="text-red-700 block">
+                  {order.printroveErrorCode ? `[${order.printroveErrorCode}] ` : ''}
+                  {order.printroveLastError}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -248,20 +288,71 @@ const OrderCard: React.FC<{
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-2">
-        {saved && (
-          <span className="text-[11px] text-emerald-700 flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5" /> Saved
-          </span>
-        )}
-        <button
-          onClick={handleSave}
-          disabled={saving || !dirty}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#171717] text-white text-[11px] uppercase tracking-wider font-semibold hover:bg-[#333333] disabled:opacity-40 cursor-pointer"
-        >
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-          <span>Save order</span>
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!order.printroveOrderId &&
+            order.status !== 'pending' &&
+            order.status !== 'cancelled' &&
+            order.items.some((i) => i.source === 'printrove' || String(i.productId).startsWith('printrove-')) && (
+              <button
+                type="button"
+                disabled={fulfillmentBusy}
+                onClick={async () => {
+                  setFulfillmentBusy(true);
+                  setError('');
+                  try {
+                    await onPrintroveSubmit(order.id);
+                  } catch (err: any) {
+                    setError(err?.message || 'Printrove submission failed.');
+                  } finally {
+                    setFulfillmentBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#171717] bg-white text-[#171717] text-[10px] uppercase tracking-wider font-semibold hover:bg-[#171717] hover:text-white disabled:opacity-40 cursor-pointer"
+              >
+                {fulfillmentBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Palette className="w-3 h-3" />}
+                <span>{order.printroveSubmissionStatus === 'failed' ? 'Retry Printrove' : 'Submit to Printrove'}</span>
+              </button>
+            )}
+
+          {order.printroveOrderId && (
+            <button
+              type="button"
+              disabled={fulfillmentBusy}
+              onClick={async () => {
+                setFulfillmentBusy(true);
+                setError('');
+                try {
+                  await onPrintroveSync(order.id);
+                } catch (err: any) {
+                  setError(err?.message || 'Could not refresh tracking.');
+                } finally {
+                  setFulfillmentBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#DDD8CE] bg-white text-[#171717] text-[10px] uppercase tracking-wider font-semibold hover:border-[#171717] disabled:opacity-40 cursor-pointer"
+            >
+              {fulfillmentBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+              <span>Sync Printrove Tracking</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {saved && (
+            <span className="text-[11px] text-emerald-700 flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Saved
+            </span>
+          )}
+          <button
+            onClick={handleSave}
+            disabled={saving || !dirty}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#171717] text-white text-[11px] uppercase tracking-wider font-semibold hover:bg-[#333333] disabled:opacity-40 cursor-pointer"
+          >
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            <span>Save order</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -298,6 +389,9 @@ export const AdminDashboardPage: React.FC = () => {
 
   const [designs, setDesigns] = useState<any[]>([]);
   const [designsLoading, setDesignsLoading] = useState(false);
+  const [printroveOverview, setPrintroveOverview] = useState<PrintroveOverview | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [shopifyPushLoading, setShopifyPushLoading] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
 
   const [backups, setBackups] = useState<BackupSummary[]>([]);
@@ -386,6 +480,17 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const loadPrintroveOverview = async () => {
+    setOverviewLoading(true);
+    try {
+      setPrintroveOverview(await authApi.adminPrintroveStatus());
+    } catch {
+      setPrintroveOverview(null);
+    } finally {
+      setOverviewLoading(false);
+    }
+  };
+
   const loadBackups = async () => {
     setBackupsLoading(true);
     try {
@@ -407,8 +512,9 @@ export const AdminDashboardPage: React.FC = () => {
   }, [authState]);
 
   useEffect(() => {
-    if (authState === 'in' && activeTab === 'printrove' && designs.length === 0) {
-      loadDesigns();
+    if (authState === 'in' && activeTab === 'printrove') {
+      if (designs.length === 0) loadDesigns();
+      if (!printroveOverview) loadPrintroveOverview();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authState, activeTab]);
@@ -451,16 +557,58 @@ export const AdminDashboardPage: React.FC = () => {
     loadStats();
   };
 
+  const handlePrintroveOrderSubmit = async (id: string) => {
+    const result = await authApi.adminSubmitOrderToPrintrove(id);
+    if (result.order) {
+      setOrders((previous) => previous.map((o) => (o.id === id ? result.order! : o)));
+    }
+    if (!result.submitted && result.error) {
+      throw new Error(result.error);
+    }
+    loadStats();
+  };
+
+  const handlePrintroveOrderSync = async (id: string) => {
+    const updated = await authApi.adminSyncOrderPrintrove(id);
+    setOrders((previous) => previous.map((o) => (o.id === id ? updated : o)));
+    loadStats();
+  };
+
   const handleSync = async () => {
-    setSyncStatus('Syncing live products and designs from Printrove…');
+    setSyncStatus('Syncing the Printrove product catalog…');
     const result = await syncPrintrove();
     if (result) {
-      setSyncStatus(`Synced ${result.productsCount} products and ${result.designsCount} designs.`);
-      await loadDesigns();
+      const stats = result.stats;
+      setSyncStatus(
+        `Catalog sync complete: ${result.productsCount} products` +
+          (stats
+            ? ` · ${stats.newProductsCount} new · ${stats.updatedProductsCount} updated · ${stats.unavailableProductsCount} unavailable · ${stats.archivedProductsCount} archived`
+            : '')
+      );
+      await Promise.all([loadDesigns(), loadPrintroveOverview(), loadOrders()]);
     } else {
       setSyncStatus('Sync did not complete. Check PRINTROVE_API_TOKEN and try again.');
     }
-    setTimeout(() => setSyncStatus(''), 6000);
+    setTimeout(() => setSyncStatus(''), 7000);
+  };
+
+  const handlePushToShopify = async () => {
+    setShopifyPushLoading(true);
+    setSyncStatus('Syncing Printrove products to Shopify…');
+    try {
+      const res = await authApi.adminPrintroveSyncShopify();
+      if (res.status === 'action_required') {
+        setSyncStatus(`Shopify push needs setup: ${res.reason}`);
+      } else {
+        setSyncStatus(`Shopify sync finished (${res.mode || res.status}).`);
+      }
+      await loadPrintroveOverview();
+    } catch (err: any) {
+      setSyncStatus(err?.message || 'Shopify sync failed.');
+    } finally {
+      setShopifyPushLoading(false);
+      setTimeout(() => setSyncStatus(''), 8000);
+    }
   };
 
   const handleCreateBackup = async () => {
@@ -845,7 +993,13 @@ export const AdminDashboardPage: React.FC = () => {
             ) : (
               <div className="space-y-4">
                 {orders.map((order) => (
-                  <OrderCard key={order.id} order={order} onSave={handleSaveOrder} />
+                  <OrderCard
+                    key={order.id}
+                    order={order}
+                    onSave={handleSaveOrder}
+                    onPrintroveSubmit={handlePrintroveOrderSubmit}
+                    onPrintroveSync={handlePrintroveOrderSync}
+                  />
                 ))}
               </div>
             )}
@@ -985,37 +1139,185 @@ export const AdminDashboardPage: React.FC = () => {
         {/* PRINTROVE */}
         {activeTab === 'printrove' && (
           <div className="space-y-6 animate-fade-in-subtle">
-            <div className="bg-white border border-[#DDD8CE] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6 shadow-sm">
+            <div className="bg-white border border-[#DDD8CE] p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 shadow-sm">
               <div>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wider uppercase bg-emerald-50 text-emerald-800 border border-emerald-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Printrove connection
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wider uppercase border ${
+                    printroveOverview?.connected
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      printroveOverview?.connected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                    }`}
+                  />
+                  {printroveOverview?.connected ? 'Printrove API Connected' : 'Printrove connection'}
                 </span>
                 <h2 className="font-serif text-2xl sm:text-3xl text-[#171717] mt-2">
-                  On-demand manufacturing
+                  On-demand manufacturing &amp; order sync
                 </h2>
                 <p className="text-xs text-[#706B64] font-light mt-1 max-w-2xl">
-                  Sync products, colourways and uploaded artwork from the Printrove merchant account.
-                  This endpoint is owner-only.
+                  Product catalog synchronization is separate from order tracking and Shopify publishing.
                 </p>
               </div>
 
-              <button
-                onClick={handleSync}
-                disabled={isSyncingPrintrove}
-                className="inline-flex items-center gap-2 px-6 py-3.5 bg-[#171717] text-white hover:bg-[#333333] text-xs uppercase tracking-widest font-semibold transition-all disabled:opacity-60 cursor-pointer shrink-0"
-              >
-                <RefreshCw className={`w-4 h-4 ${isSyncingPrintrove ? 'animate-spin' : ''}`} />
-                <span>{isSyncingPrintrove ? 'Syncing…' : 'Sync now'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <button
+                  onClick={handlePushToShopify}
+                  disabled={shopifyPushLoading || isSyncingPrintrove}
+                  className="inline-flex items-center gap-2 px-5 py-3.5 bg-white border border-[#171717] text-[#171717] hover:bg-[#F4F1EA] text-xs uppercase tracking-widest font-semibold transition-all disabled:opacity-60 cursor-pointer"
+                >
+                  {shopifyPushLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                  <span>{shopifyPushLoading ? 'Syncing Shopify…' : 'Sync to Shopify'}</span>
+                </button>
+
+                <button
+                  onClick={handleSync}
+                  disabled={isSyncingPrintrove}
+                  className="inline-flex items-center gap-2 px-6 py-3.5 bg-[#171717] text-white hover:bg-[#333333] text-xs uppercase tracking-widest font-semibold transition-all disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isSyncingPrintrove ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingPrintrove ? 'Syncing…' : 'Sync now'}</span>
+                </button>
+              </div>
             </div>
 
+            <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
+              {[
+                [
+                  'Last successful sync',
+                  printroveOverview?.lastSuccessfulProductSyncAt
+                    ? formatDate(printroveOverview.lastSuccessfulProductSyncAt)
+                    : 'Not yet recorded',
+                ],
+                ['Sync status', printroveOverview?.lastProductSync?.status || 'No sync yet'],
+                ['Products synced', printroveOverview?.lastProductSync?.summary?.productsCount ?? '—'],
+                ['New / updated', printroveOverview?.lastProductSync
+                  ? `${printroveOverview.lastProductSync.summary?.newProductsCount ?? 0} / ${printroveOverview.lastProductSync.summary?.updatedProductsCount ?? 0}`
+                  : '—'],
+                ['Unavailable / archived', printroveOverview?.lastProductSync
+                  ? `${printroveOverview.lastProductSync.summary?.unavailableProductsCount ?? 0} / ${printroveOverview.lastProductSync.summary?.archivedProductsCount ?? 0}`
+                  : '—'],
+              ].map(([label, value]) => (
+                <div key={label} className="bg-white border border-[#DDD8CE] p-4">
+                  <div className="text-[9px] uppercase tracking-widest text-[#706B64]">{label}</div>
+                  <div className="mt-1 text-sm font-medium text-[#171717]">{value}</div>
+                </div>
+              ))}
+            </div>
+
+            {printroveOverview?.lastProductSync?.status === 'failed' && printroveOverview.lastProductSync.error && (
+              <div role="alert" className="flex items-start gap-2 border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>Latest catalog sync failed: {printroveOverview.lastProductSync.error}</span>
+              </div>
+            )}
+
             {syncStatus && (
-              <div className="p-4 bg-[#171717] text-white text-xs font-mono flex items-center justify-between">
+              <div className="p-4 bg-[#171717] text-white text-xs font-mono flex items-center justify-between gap-4">
                 <span>{syncStatus}</span>
                 <button onClick={() => setSyncStatus('')} className="text-white/60 hover:text-white">
                   ✕
                 </button>
+              </div>
+            )}
+
+            {/* Live Merchant Diagnostics */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="bg-white border border-[#DDD8CE] p-5 space-y-1">
+                <span className="text-[10px] uppercase tracking-widest text-[#706B64]">Merchant Account</span>
+                <div className="font-serif text-xl text-[#171717]">
+                  {overviewLoading ? '—' : printroveOverview?.profile?.company_name || 'Not connected'}
+                </div>
+                <span className="text-[11px] font-mono text-[#706B64]">
+                  ID: {printroveOverview?.merchantId || '—'} · {printroveOverview?.profile?.plan_type || 'standard'}
+                </span>
+              </div>
+
+              <div className="bg-white border border-[#DDD8CE] p-5 space-y-1">
+                <span className="text-[10px] uppercase tracking-widest text-[#706B64]">Printrove Wallet</span>
+                <div className="font-serif text-xl text-[#171717]">
+                  {overviewLoading
+                    ? '—'
+                    : printroveOverview?.credits
+                    ? `₹${printroveOverview.credits.balance}`
+                    : '—'}
+                </div>
+                <span className="text-[11px] text-[#706B64]">
+                  {printroveOverview?.credits?.account_type || 'basic'} account · COD{' '}
+                  {printroveOverview?.profile?.cod_enabled ? 'enabled' : 'disabled'}
+                </span>
+              </div>
+
+              <div className="bg-white border border-[#DDD8CE] p-5 space-y-1">
+                <span className="text-[10px] uppercase tracking-widest text-[#706B64]">Auth &amp; Webhooks</span>
+                <div className="font-serif text-xl text-[#171717]">
+                  {printroveOverview?.hasRefreshToken ? 'Auto-Refresh Ready' : 'Static Token'}
+                </div>
+                <span className="text-[11px] text-[#706B64]">
+                  Webhook secret: {printroveOverview?.webhookConfigured ? 'Configured' : 'Not set (using polling)'}
+                </span>
+              </div>
+
+              <div className="bg-white border border-[#DDD8CE] p-5 space-y-1">
+                <span className="text-[10px] uppercase tracking-widest text-[#706B64]">Shopify Store Bridge</span>
+                <div className="font-serif text-xl text-[#171717]">
+                  {printroveOverview?.stores?.some((s) => s.platform === 'shopify' && s.can_push)
+                    ? 'Store Connect Active'
+                    : printroveOverview?.shopifyAdminConfigured
+                    ? 'Admin API Ready'
+                    : 'Action Required'}
+                </div>
+                <span className="text-[11px] text-[#706B64]">
+                  {printroveOverview?.stores?.length
+                    ? `${printroveOverview.stores[0].platform} (${printroveOverview.stores[0].connection_status})`
+                    : 'Connect Shopify in Printrove or set SHOPIFY_ADMIN_TOKEN'}
+                </span>
+              </div>
+            </div>
+
+            {printroveOverview?.recentLogs && printroveOverview.recentLogs.length > 0 && (
+              <div className="bg-white border border-[#DDD8CE] p-6 space-y-3 shadow-sm">
+                <div className="flex items-center justify-between pb-2 border-b border-[#DDD8CE]">
+                  <h3 className="font-serif text-lg text-[#171717]">Recent synchronization activity</h3>
+                  <button
+                    onClick={loadPrintroveOverview}
+                    className="text-[11px] uppercase tracking-wider text-[#706B64] hover:text-[#171717] flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Refresh
+                  </button>
+                </div>
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {printroveOverview.recentLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] bg-[#FAF8F5] border border-[#DDD8CE] px-3 py-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 font-mono uppercase text-[9px] border ${
+                            log.status === 'success'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {log.sync_type} · {log.status}
+                        </span>
+                        <span className="text-[#171717]">
+                          {log.error_message ||
+                            (log.summary?.productsCount !== undefined
+                              ? `${log.summary.productsCount} products`
+                              : log.summary?.orderId
+                              ? `Order ${log.summary.orderId}`
+                              : 'Completed')}
+                        </span>
+                      </div>
+                      <span className="text-[#706B64] font-mono">{formatDate(log.created_at)}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

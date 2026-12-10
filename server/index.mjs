@@ -11,6 +11,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleApiRequest } from './apiRouter.mjs';
+import {
+  getPrintroveSettings,
+  isPrintroveConfigured,
+  syncAllActivePrintroveOrders,
+  syncPrintroveCatalogToDb,
+} from './printrove.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -68,36 +74,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Optional AI endpoints. Loaded lazily so the server can boot even when the
-    // TypeScript sources have not been compiled.
-    if (url === '/api/ai/chat' && req.method === 'POST') {
-      try {
-        const { processStylistQuery } = await import('../src/services/aiEngine.js');
-        const body = await parseJsonBody(req);
-        const result = await processStylistQuery(
-          body.message,
-          body.history || [],
-          process.env.OPENAI_API_KEY
-        );
-        sendJson(res, 200, result);
-      } catch (err) {
-        sendJson(res, 503, { error: 'AI engine is unavailable.', details: err?.message });
-      }
-      return;
-    }
-
-    if (url === '/api/ai/vision' && req.method === 'POST') {
-      try {
-        const { analyzeFashionImage } = await import('../src/services/aiEngine.js');
-        const body = await parseJsonBody(req);
-        const result = await analyzeFashionImage(body.image, process.env.OPENAI_API_KEY);
-        sendJson(res, 200, result);
-      } catch (err) {
-        sendJson(res, 503, { error: 'AI vision engine is unavailable.', details: err?.message });
-      }
-      return;
-    }
-
     sendJson(res, 404, { error: 'Endpoint not found' });
     return;
   }
@@ -124,4 +100,34 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`TREVORI AI Production Server listening on http://localhost:${PORT}`);
+
+  // Automatic background synchronization for standalone Node deployments.
+  if (isPrintroveConfigured() && process.env.DISABLE_BACKGROUND_SYNC !== 'true') {
+    let pollTimer = null;
+    const scheduleNextPoll = async () => {
+      let intervalMs = 120_000;
+      try {
+        const settings = await getPrintroveSettings();
+        intervalMs = Math.max(30_000, Math.min(3_600_000, (settings.pollIntervalSeconds || 120) * 1000));
+      } catch {
+        /* use default interval */
+      }
+      pollTimer = setTimeout(async () => {
+        try {
+          await syncPrintroveCatalogToDb({ reason: 'scheduled_poll' }).catch(() => null);
+          await syncAllActivePrintroveOrders().catch(() => null);
+        } finally {
+          scheduleNextPoll();
+        }
+      }, intervalMs);
+      if (typeof pollTimer.unref === 'function') pollTimer.unref();
+    };
+
+    // Warm catalog right after startup without blocking HTTP listen
+    setTimeout(() => {
+      syncPrintroveCatalogToDb({ reason: 'startup_warm' })
+        .catch(() => null)
+        .finally(() => scheduleNextPoll());
+    }, 1500).unref?.();
+  }
 });

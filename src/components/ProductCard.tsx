@@ -121,7 +121,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
   // Stock status text
   const stockLabel =
-    product.stockCount && product.stockCount < 10
+    product.source === 'printrove'
+      ? product.inStock === false
+        ? 'Out of Stock'
+        : product.availableVariantCount &&
+          product.totalVariantCount &&
+          product.availableVariantCount < product.totalVariantCount
+        ? `${product.availableVariantCount} Variants Ready`
+        : 'In Stock'
+      : product.stockCount && product.stockCount < 10
       ? `Only ${product.stockCount} Left`
       : product.inStock
       ? 'In Stock'
@@ -217,15 +225,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <div className="flex flex-wrap gap-1">
             {product.sizes.map((size) => {
               const justAdded = addedSize === size;
+              const matchedVar = product.variants?.find(
+                (v) =>
+                  v.color.toLowerCase() === activeColor.toLowerCase() &&
+                  v.size.toUpperCase() === size.toUpperCase()
+              );
+              const isUnavailable = matchedVar ? matchedVar.available === false : product.inStock === false;
               return (
                 <button
                   key={size}
                   onClick={(e) => handleQuickAdd(size, e)}
-                  disabled={justAdded}
-                  className={`flex-1 min-w-[32px] py-1.5 text-[11px] font-medium tracking-wide uppercase transition-colors cursor-pointer border ${
-                    justAdded
-                      ? 'bg-[#171717] text-white border-[#171717]'
-                      : 'border-[#DDD8CE] text-[#171717] hover:bg-[#171717] hover:text-white hover:border-[#171717]'
+                  disabled={justAdded || isUnavailable}
+                  title={isUnavailable ? `${activeColor} / ${size} out of stock` : `Add size ${size}`}
+                  className={`flex-1 min-w-[32px] py-1.5 text-[11px] font-medium tracking-wide uppercase transition-colors border ${
+                    isUnavailable
+                      ? 'border-[#DDD8CE] text-[#B9AA96] bg-[#FAF8F5] line-through cursor-not-allowed opacity-60'
+                      : justAdded
+                      ? 'bg-[#171717] text-white border-[#171717] cursor-pointer'
+                      : 'border-[#DDD8CE] text-[#171717] hover:bg-[#171717] hover:text-white hover:border-[#171717] cursor-pointer'
                   }`}
                 >
                   {justAdded ? <Check className="w-3 h-3 mx-auto" /> : size}

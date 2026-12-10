@@ -1,241 +1,188 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { AIMessage, Product } from '../../types';
-import { sendChatMessage } from '../../services/aiClient';
+import React, { useEffect, useRef, useState } from 'react';
+import { AIStylistPreferences, Product } from '../../types';
+import { useAIStylist } from '../../context/AIStylistContext';
 import { TrevoriAIMessage } from './TrevoriAIMessage';
 import { TrevoriChatInput } from './TrevoriChatInput';
 import { TrevoriTypingIndicator } from './TrevoriTypingIndicator';
-import { Sparkles, Trash2, ArrowRight, KeyRound, Check, X } from 'lucide-react';
+import { TrevoriCompareCard } from './TrevoriCompareCard';
+import { RotateCcw, Sparkles, X, GitCompare } from 'lucide-react';
 
 interface TrevoriAIChatProps {
-  initialMessage?: string;
   onViewProduct?: (product: Product) => void;
-  compact?: boolean;
+  showInlineResetBar?: boolean;
 }
 
-const DEFAULT_WELCOME_MESSAGE: AIMessage = {
-  id: 'msg-welcome-01',
-  role: 'assistant',
-  content: `Namaste & Welcome to **TREVORI AI** — your dedicated 24/7 personal fashion stylist and concierge.
-
-Ask me anything:
-• Style complete streetwear or royal traditional outfits under any budget
-• Calculate your exact size across our shirts, tees, and hoodies
-• Ask about fabric science, garment care, or lifestyle & sleep advice
-• Track orders or search real inventory in seconds
-
-What can I help you with today?`,
-  timestamp: Date.now(),
-  suggestedActions: [
-    'Suggest an outfit for a college party under ₹2,500',
-    'Find oversized black T-shirts',
-    'What size should I wear for a 40" chest?',
-    'What is French Terry?',
-    'What shirts or tees do you recommend?',
-  ],
-};
-
 export const TrevoriAIChat: React.FC<TrevoriAIChatProps> = ({
-  initialMessage,
   onViewProduct,
-  compact = false,
+  showInlineResetBar = false,
 }) => {
-  const [messages, setMessages] = useState<AIMessage[]>(() => {
-    try {
-      const saved = localStorage.getItem('trevori_ai_history');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [DEFAULT_WELCOME_MESSAGE];
-  });
+  const {
+    messages,
+    preferences,
+    removePreference,
+    resetConversation,
+    isLoading,
+    sendMessage,
+    retryMessage,
+    updateOutfitInMessage,
+    compareProducts,
+    clearCompare,
+    viewingProduct,
+  } = useAIStylist();
 
-  const [isLoading, setIsLoading] = useState(false);
+  const [isCompareTrayExpanded, setIsCompareTrayExpanded] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
-  // OpenAI API Key Modal state
-  const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
-  const [apiKeyInput, setApiKeyInput] = useState(() => {
-    try {
-      return localStorage.getItem('trevori_openai_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [isKeySaved, setIsKeySaved] = useState(false);
-
-  // Persist conversation history
-  useEffect(() => {
-    try {
-      localStorage.setItem('trevori_ai_history', JSON.stringify(messages));
-    } catch {}
-  }, [messages]);
-
-  // Auto-scroll to bottom on new message or loading state
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isLoading]);
 
-  // Handle initial message trigger if passed
-  useEffect(() => {
-    if (initialMessage && messages.length <= 1) {
-      handleSendMessage(initialMessage);
-    }
-  }, [initialMessage]);
-
-  const handleSendMessage = async (text: string, imageAttachment?: string) => {
-    const userMsg: AIMessage = {
-      id: `msg-user-${Date.now()}`,
-      role: 'user',
-      content: text,
-      imageUrl: imageAttachment,
-      timestamp: Date.now(),
-    };
-
-    setMessages((prev) => [...prev, userMsg]);
-    setIsLoading(true);
-
-    try {
-      const response = await sendChatMessage(text, messages);
-
-      const assistantMsg: AIMessage = {
-        id: `msg-ai-${Date.now()}`,
-        role: 'assistant',
-        content: response.message,
-        products: response.products,
-        outfit: response.outfit,
-        sizeResult: response.sizeResult,
-        orderStatus: response.orderStatus,
-        suggestedActions: response.suggestedActions,
-        timestamp: Date.now(),
-      };
-
-      setMessages((prev) => [...prev, assistantMsg]);
-    } catch (err) {
-      console.error('[Trevori AI] Error sending message:', err);
-      const errorMsg: AIMessage = {
-        id: `msg-err-${Date.now()}`,
-        role: 'assistant',
-        content: `I apologize, I encountered a temporary connection glitch. Please retry or ask any styling question.`,
-        timestamp: Date.now(),
-        suggestedActions: ['Try again', 'Show Oversized Tees', 'Explore Catalog'],
-      };
-      setMessages((prev) => [...prev, errorMsg]);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleClearHistory = () => {
-    setMessages([
-      {
-        ...DEFAULT_WELCOME_MESSAGE,
-        timestamp: Date.now(),
-      },
-    ]);
-  };
-
-  const handleSaveApiKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanKey = apiKeyInput.trim();
-    if (cleanKey) {
-      localStorage.setItem('trevori_openai_api_key', cleanKey);
-    } else {
-      localStorage.removeItem('trevori_openai_api_key');
-    }
-    setIsKeySaved(true);
-    setTimeout(() => {
-      setIsKeySaved(false);
-      setIsKeyModalOpen(false);
-    }, 1200);
-  };
+  const prefEntries: Array<{ key: keyof AIStylistPreferences; label: string }> = [];
+  if (preferences.occasion) prefEntries.push({ key: 'occasion', label: `Occasion: ${preferences.occasion}` });
+  if (preferences.style) prefEntries.push({ key: 'style', label: `Style: ${preferences.style}` });
+  if (preferences.budgetMax) prefEntries.push({ key: 'budgetMax', label: `Budget: ≤ ₹${preferences.budgetMax.toLocaleString('en-IN')}` });
+  if (preferences.preferredColors?.length) prefEntries.push({ key: 'preferredColors', label: `Color: ${preferences.preferredColors.join(', ')}` });
+  if (preferences.preferredSize) prefEntries.push({ key: 'preferredSize', label: `Size: ${preferences.preferredSize}` });
+  if (preferences.gender && preferences.gender !== 'Unisex') prefEntries.push({ key: 'gender', label: preferences.gender });
 
   return (
-    <div className="flex flex-col h-full w-full bg-white rounded-2xl overflow-hidden border border-slate-200/90 shadow-sm relative">
-      {/* Messages Thread Container */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2 scrollbar-thin scrollbar-thumb-slate-200">
+    <div className="flex flex-col h-full min-h-0 w-full min-w-0 bg-[#FBF9F5] overflow-hidden relative">
+      {/* Optional Top Utility Strip for Studio Page */}
+      {showInlineResetBar && (
+        <div className="shrink-0 px-4 py-2.5 bg-white border-b border-[#DDD8CE] flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
+            <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
+            <span>Trevori Style AI Session</span>
+          </div>
+          <button
+            type="button"
+            onClick={resetConversation}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#DDD8CE] hover:border-[#2563EB] text-[11px] font-medium text-[#706B64] hover:text-[#2563EB] transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>New Chat</span>
+          </button>
+        </div>
+      )}
+
+      {/* Active PDP Product Awareness Banner */}
+      {viewingProduct && (
+        <div className="shrink-0 px-3.5 py-2 bg-[#EFF6FF] border-b border-blue-200/80 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <img
+              src={viewingProduct.images.primary}
+              alt={viewingProduct.name}
+              className="w-7 h-7 rounded-md object-cover border border-blue-200 shrink-0"
+            />
+            <div className="min-w-0">
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-[#2563EB] block leading-none">
+                Currently Viewing
+              </span>
+              <span className="text-xs font-semibold text-[#171717] truncate block">
+                {viewingProduct.name}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => sendMessage('Is there a similar product in black?')}
+            className="shrink-0 px-2.5 py-1 rounded-full bg-white hover:bg-blue-100 border border-blue-300 text-[11px] font-semibold text-[#2563EB] cursor-pointer transition-colors disabled:opacity-50"
+          >
+            Similar in black?
+          </button>
+        </div>
+      )}
+
+      {/* Remembered Session Preferences Strip */}
+      {prefEntries.length > 0 && (
+        <div className="shrink-0 px-3.5 py-2 bg-white/90 border-b border-[#DDD8CE]/70 flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] uppercase tracking-wider text-[#706B64] font-semibold shrink-0 mr-1">
+            Preferences:
+          </span>
+          {prefEntries.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => removePreference(item.key)}
+              title="Remove preference"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EFF6FF] border border-blue-200 text-[10px] font-semibold text-[#1D4ED8] hover:bg-blue-100 shrink-0 cursor-pointer"
+            >
+              <span>{item.label}</span>
+              <X className="w-2.5 h-2.5" />
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Scrollable Messages Thread */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 py-3 space-y-1">
         {messages.map((msg) => (
           <TrevoriAIMessage
             key={msg.id}
             message={msg}
-            onSelectAction={(actionText) => handleSendMessage(actionText)}
+            isLoading={isLoading}
+            onSelectAction={(actionText) => sendMessage(actionText)}
+            onRetry={retryMessage}
+            onUpdateOutfit={updateOutfitInMessage}
             onViewProduct={onViewProduct}
           />
         ))}
 
         {isLoading && <TrevoriTypingIndicator />}
 
+        {isCompareTrayExpanded && compareProducts.length >= 2 && (
+          <TrevoriCompareCard
+            products={compareProducts}
+            title="Your Selected Comparison"
+            onDismiss={() => setIsCompareTrayExpanded(false)}
+            onViewProduct={onViewProduct}
+          />
+        )}
+
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Input Box */}
-      <TrevoriChatInput
-        onSendMessage={handleSendMessage}
-        isLoading={isLoading}
-      />
-
-      {/* OpenAI API Key Settings Modal */}
-      {isKeyModalOpen && (
-        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0A1728] border border-[#1E3A66] rounded-2xl max-w-sm w-full p-5 text-left relative shadow-2xl text-white">
+      {/* Live Multi-Item Compare Pill Bar */}
+      {compareProducts.length > 0 && (
+        <div className="shrink-0 px-3.5 py-2 bg-white border-t border-blue-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs text-[#171717] min-w-0">
+            <GitCompare className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+            <span className="truncate font-medium">
+              {compareProducts.length === 1
+                ? `1 item selected for compare (${compareProducts[0].name})`
+                : `${compareProducts.length} items ready to compare`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {compareProducts.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCompareTrayExpanded((v) => !v);
+                  setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-[11px] font-semibold cursor-pointer"
+              >
+                {isCompareTrayExpanded ? 'Hide Compare' : 'Compare Now'}
+              </button>
+            )}
             <button
-              onClick={() => setIsKeyModalOpen(false)}
-              className="absolute top-3.5 right-3.5 text-slate-400 hover:text-white cursor-pointer"
+              type="button"
+              onClick={() => {
+                setIsCompareTrayExpanded(false);
+                clearCompare();
+              }}
+              className="px-2 py-1 rounded-lg text-[11px] text-[#706B64] hover:text-[#171717] cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              Clear
             </button>
-
-            <div className="flex items-center gap-2 mb-2">
-              <KeyRound className="w-4 h-4 text-[#F88379]" />
-              <h4 className="text-sm font-black uppercase text-white tracking-wide">
-                Connect OpenAI API Key
-              </h4>
-            </div>
-
-            <p className="text-[11px] text-slate-300 mb-4 leading-relaxed">
-              Trevori AI has built-in conversational intelligence. To connect direct live <strong>OpenAI GPT-4o-mini</strong> with function calling, paste your API key below:
-            </p>
-
-            <form onSubmit={handleSaveApiKey} className="space-y-3">
-              <input
-                type="password"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="sk-proj-..."
-                className="w-full bg-[#071324] border border-[#1E3A66] focus:border-[#4285F4] rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 font-mono outline-none"
-              />
-
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="submit"
-                  className="flex-1 py-2 bg-[#F88379] hover:bg-[#FA958D] text-white text-xs font-black uppercase tracking-wider rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                >
-                  {isKeySaved ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Saved!</span>
-                    </>
-                  ) : (
-                    <span>Save API Key</span>
-                  )}
-                </button>
-                {apiKeyInput && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setApiKeyInput('');
-                      localStorage.removeItem('trevori_openai_api_key');
-                    }}
-                    className="px-3 py-2 bg-red-950/40 hover:bg-red-900/60 border border-red-800/40 text-red-200 text-xs font-bold rounded-lg cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                )}
-              </div>
-            </form>
           </div>
         </div>
       )}
+
+      {/* Touch & Mobile-Keyboard Safe Input */}
+      <TrevoriChatInput onSendMessage={sendMessage} isLoading={isLoading} />
     </div>
   );
 };

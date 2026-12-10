@@ -8,7 +8,8 @@ import {
   VALID_COUPONS,
   type ValidCoupon,
 } from '../data/coupons';
-import { startRazorpayCheckout } from '../services/razorpay';
+import { startRazorpayCheckout, ShippingDetails } from '../services/razorpay';
+import { ShippingCheckoutModal } from '../components/ShippingCheckoutModal';
 
 export const CartPage: React.FC = () => {
   const {
@@ -24,6 +25,8 @@ export const CartPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [isShippingModalOpen, setIsShippingModalOpen] = useState(false);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState('');
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [promoCode, setPromoCode] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<ValidCoupon | null>(null);
@@ -69,26 +72,56 @@ export const CartPage: React.FC = () => {
     setPromoCode('');
   };
 
-  const handleCheckout = async () => {
+  const handleCheckout = () => {
+    setCheckoutError(null);
+    setCheckoutIdempotencyKey(`chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    setIsShippingModalOpen(true);
+  };
+
+  const handleConfirmShippingAndPay = async (shippingDetails: ShippingDetails) => {
     setIsCheckingOut(true);
     setCheckoutError(null);
     try {
       const result = await startRazorpayCheckout({
-        items: cart.map((item) => ({
-          productId: item.product.id,
-          name: item.product.name,
-          size: item.selectedSize,
-          color: item.selectedColor,
-          quantity: item.quantity,
-          unitPriceINR: item.product.priceINR,
-        })),
+        items: cart.map((item) => {
+          const matchedVar = item.product.variants?.find(
+            (v) =>
+              v.id === item.selectedVariantId ||
+              (v.size.toLowerCase() === item.selectedSize.toLowerCase() &&
+                v.color.toLowerCase() === item.selectedColor.toLowerCase())
+          );
+          return {
+            productId: item.product.id,
+            selectedVariantId: item.selectedVariantId || matchedVar?.id,
+            templateVariantId: item.templateVariantId ?? matchedVar?.templateVariantId,
+            sku: item.sku ?? matchedVar?.sku,
+            source: item.product.source,
+            name: item.product.name,
+            size: item.selectedSize,
+            color: item.selectedColor,
+            quantity: item.quantity,
+            unitPriceINR: matchedVar?.priceINR || item.product.priceINR,
+          };
+        }),
         couponCode: appliedCoupon?.code,
-        customer: user ? { name: user.name, email: user.email, phone: user.phone } : undefined,
+        customer: {
+          name: shippingDetails.name || user?.name,
+          email: shippingDetails.email || user?.email,
+          phone: shippingDetails.phone || user?.phone,
+        },
+        shippingDetails,
+        idempotencyKey: checkoutIdempotencyKey,
       });
 
+      setIsShippingModalOpen(false);
       clearCart();
+      const ptFlag = result.printrove?.printroveOrderNumber
+        ? `&printrove_order=${encodeURIComponent(result.printrove.printroveOrderNumber)}`
+        : result.printrove?.errorCode
+        ? `&printrove_pending=${encodeURIComponent(result.printrove.errorCode)}`
+        : '';
       navigate(
-        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}`
+        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}${ptFlag}`
       );
     } catch (err: any) {
       if (err?.code !== 'PAYMENT_CANCELLED') {
@@ -351,6 +384,17 @@ export const CartPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ShippingCheckoutModal
+        isOpen={isShippingModalOpen}
+        onClose={() => setIsShippingModalOpen(false)}
+        onConfirm={handleConfirmShippingAndPay}
+        totalLabel={formatPrice(estimatedTotal)}
+        itemCount={cart.reduce((sum, i) => sum + i.quantity, 0)}
+        initialUser={user}
+        isSubmitting={isCheckingOut}
+        externalError={checkoutError}
+      />
     </div>
   );
 };

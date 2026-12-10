@@ -122,6 +122,25 @@ export async function createRazorpayOrder({ amountINR, currency = 'INR', receipt
   };
 }
 
+/** Fetches the authoritative payment record directly from Razorpay. */
+export async function fetchRazorpayPayment(paymentId, fetchImpl = fetch) {
+  const { keyId, keySecret } = getCredentials();
+  if (!/^pay_[A-Za-z0-9]+$/.test(String(paymentId || ''))) {
+    throw new RazorpayRequestError('A valid Razorpay payment ID is required.');
+  }
+  const authorization = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  const response = await fetchImpl(`${RAZORPAY_API_BASE}/payments/${encodeURIComponent(paymentId)}`, {
+    headers: { Authorization: `Basic ${authorization}` },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new RazorpayRequestError('Could not verify payment with Razorpay.');
+    error.status = response.status >= 500 ? 502 : 400;
+    throw error;
+  }
+  return data;
+}
+
 /**
  * Verifies the payment signature returned by the checkout modal.
  * Returns true only when the HMAC matches Razorpay's key secret.

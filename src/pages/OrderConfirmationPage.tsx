@@ -7,6 +7,8 @@ export const OrderConfirmationPage: React.FC = () => {
 
   const paymentId = searchParams.get('payment_id') || '';
   const orderId = searchParams.get('order_id') || '';
+  const printroveOrder = searchParams.get('printrove_order') || '';
+  const printrovePending = searchParams.get('printrove_pending') || '';
   const amountParam = searchParams.get('amount');
   const amountINR = amountParam ? Number(amountParam) : null;
 
@@ -24,8 +26,12 @@ export const OrderConfirmationPage: React.FC = () => {
           Thank You For Your Order
         </h1>
         <p className="text-sm text-[#706B64] mt-4 max-w-md mx-auto leading-relaxed">
-          Your payment has been received and verified. A confirmation with your order details and
-          tracking link will be sent to your registered email shortly.
+          Your payment has been received and verified.{' '}
+          {printroveOrder
+            ? `Your order has been routed to Printrove Atelier (${printroveOrder}) for on-demand production and dispatch.`
+            : printrovePending
+            ? 'Your order is confirmed and queued for fulfillment.'
+            : 'A confirmation with your order details and tracking link will be visible in your account shortly.'}
         </p>
 
         <div className="mt-10 divide-y divide-[#DDD8CE] border-y border-[#DDD8CE] text-left">
@@ -33,6 +39,12 @@ export const OrderConfirmationPage: React.FC = () => {
             <div className="flex items-center justify-between py-4 gap-4">
               <span className="text-[10px] uppercase tracking-widest text-[#706B64] font-semibold">Order ID</span>
               <span className="text-sm font-mono text-[#171717] break-all text-right">{orderId}</span>
+            </div>
+          )}
+          {printroveOrder && (
+            <div className="flex items-center justify-between py-4 gap-4">
+              <span className="text-[10px] uppercase tracking-widest text-[#706B64] font-semibold">Fulfillment Reference</span>
+              <span className="text-sm font-mono text-emerald-700 break-all text-right">{printroveOrder}</span>
             </div>
           )}
           {paymentId && (

@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { ShopProvider, useShop } from './context/ShopContext';
+import { AIStylistProvider } from './context/AIStylistContext';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 
@@ -23,7 +24,7 @@ import { LoginPage } from './pages/LoginPage';
 import { SignUpPage } from './pages/SignUpPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { AIStylistPage } from './pages/AIStylistPage';
-import { authApi } from './services/authClient';
+import { authApi, ApiError } from './services/authClient';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 
 // Trevori AI Personal Stylist Floating Widget
@@ -60,36 +61,58 @@ function MainStorefront() {
   const isAdminPage = pathname.startsWith('/admin');
   const hideCustomerChrome = isAuthPage || isAdminPage;
 
-  // Listen for Google OAuth callback access_token hash on non-auth routes
+  // Listen for Google OAuth callback hash on non-auth routes
   useEffect(() => {
-    if (isAuthPage) return;
-    if (window.location.hash && window.location.hash.includes('access_token=')) {
-      const hashParams = new URLSearchParams(window.location.hash.substring(1));
-      const accessToken = hashParams.get('access_token');
-      if (accessToken) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-        authApi
-          .google(accessToken)
-          .then((profile) => {
-            login({
-              id: profile.id,
-              name: profile.name,
-              email: profile.email,
-              picture: profile.picture,
-              phone: profile.phone,
-              tier: profile.tier,
-              creditsINR: profile.creditsINR,
-              points: profile.points,
-              joinedDate: profile.joinedDate,
-              authProvider: 'google',
-              hasPassword: profile.hasPassword,
-            });
-            navigate('/#wardrobe');
-          })
-          .catch((err) => {
-            console.error('Google token callback failed:', err);
+    if (isAuthPage || !window.location.hash) return;
+    const rawHash = window.location.hash;
+    if (!rawHash.includes('access_token=') && !rawHash.includes('error=')) return;
+
+    const hashParams = new URLSearchParams(rawHash.substring(1));
+    const accessToken = hashParams.get('access_token');
+    const oauthError = hashParams.get('error');
+
+    if (oauthError) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      navigate('/login', {
+        replace: true,
+        state: {
+          authError:
+            oauthError === 'access_denied'
+              ? 'Google authentication was cancelled.'
+              : 'Google sign-in could not be completed. Please try again.',
+        },
+      });
+      return;
+    }
+
+    if (accessToken) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      authApi
+        .google(accessToken)
+        .then((profile) => {
+          login({
+            id: profile.id,
+            name: profile.name,
+            email: profile.email,
+            picture: profile.picture,
+            phone: profile.phone,
+            tier: profile.tier,
+            creditsINR: profile.creditsINR,
+            points: profile.points,
+            joinedDate: profile.joinedDate,
+            authProvider: 'google',
+            hasPassword: profile.hasPassword,
           });
-      }
+          navigate('/#wardrobe');
+        })
+        .catch((err) => {
+          console.error('Google token callback failed:', err);
+          const msg =
+            err instanceof ApiError && err.status < 500
+              ? err.message
+              : 'Could not complete Google sign-in right now. Please try again or use your email and password.';
+          navigate('/login', { replace: true, state: { authError: msg } });
+        });
     }
   }, [isAuthPage, login, navigate]);
 
@@ -114,7 +137,9 @@ function MainStorefront() {
 
           {/* Dedicated Product Detail Page (PDP) */}
           <Route path="/products/:id" element={<ProductDetailPage />} />
+          <Route path="/products/*" element={<ProductDetailPage />} />
           <Route path="/product/:id" element={<ProductDetailPage />} />
+          <Route path="/product/*" element={<ProductDetailPage />} />
 
           {/* Dedicated Shopping Bag Page */}
           <Route path="/cart" element={<CartPage />} />
@@ -164,8 +189,8 @@ function MainStorefront() {
       <SearchModal />
       <SizingModal />
 
-      {/* Floating 24/7 AI Stylist Assistant (Across Website) */}
-      {!hideCustomerChrome && <TrevoriAIWidget />}
+      {/* Floating 24/7 AI Stylist Assistant (hidden on full-page AI Studio & auth/admin) */}
+      {!hideCustomerChrome && !pathname.startsWith('/ai-stylist') && <TrevoriAIWidget />}
     </div>
   );
 }
@@ -174,7 +199,9 @@ export function App() {
   return (
     <BrowserRouter>
       <ShopProvider>
-        <MainStorefront />
+        <AIStylistProvider>
+          <MainStorefront />
+        </AIStylistProvider>
       </ShopProvider>
     </BrowserRouter>
   );

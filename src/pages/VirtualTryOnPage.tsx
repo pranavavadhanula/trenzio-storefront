@@ -25,7 +25,8 @@ import {
   CheckCircle2,
   Lock,
 } from 'lucide-react';
-import { startRazorpayCheckout } from '../services/razorpay';
+import { startRazorpayCheckout, ShippingDetails } from '../services/razorpay';
+import { ShippingCheckoutModal } from '../components/ShippingCheckoutModal';
 import { Product } from '../types';
 import { RealisticClothEngine } from '../components/studio/RealisticClothEngine';
 
@@ -554,27 +555,57 @@ export const VirtualTryOnPage: React.FC = () => {
     setTimeout(() => setIsAdded(false), 2000);
   };
 
+  const [isShippingModalOpen, setIsShippingModalOpen] = useState(false);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState('');
+
   // SECURE CHECKOUT HANDLER
-  const handleSecureCheckout = async () => {
+  const handleSecureCheckout = () => {
+    setCheckoutError(null);
+    setCheckoutIdempotencyKey(`chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    setIsShippingModalOpen(true);
+  };
+
+  const handleConfirmShippingAndPay = async (shippingDetails: ShippingDetails) => {
     setIsCheckingOut(true);
     setCheckoutError(null);
+    const matchedVariant = selectedProduct.variants?.find(
+      (v) =>
+        v.size.toLowerCase() === selectedSize.toLowerCase() &&
+        v.color.toLowerCase() === selectedColor.toLowerCase()
+    );
     try {
       const result = await startRazorpayCheckout({
         items: [
           {
             productId: selectedProduct.id,
+            selectedVariantId: matchedVariant?.id,
+            templateVariantId: matchedVariant?.templateVariantId,
+            sku: matchedVariant?.sku,
+            source: selectedProduct.source,
             name: selectedProduct.name,
             size: selectedSize,
             color: selectedColor,
             quantity: 1,
-            unitPriceINR: selectedProduct.priceINR,
+            unitPriceINR: matchedVariant?.priceINR || selectedProduct.priceINR,
           },
         ],
-        customer: user ? { name: user.name, email: user.email, phone: user.phone } : undefined,
+        customer: {
+          name: shippingDetails.name || user?.name,
+          email: shippingDetails.email || user?.email,
+          phone: shippingDetails.phone || user?.phone,
+        },
+        shippingDetails,
+        idempotencyKey: checkoutIdempotencyKey,
       });
 
+      setIsShippingModalOpen(false);
+      const ptFlag = result.printrove?.printroveOrderNumber
+        ? `&printrove_order=${encodeURIComponent(result.printrove.printroveOrderNumber)}`
+        : result.printrove?.errorCode
+        ? `&printrove_pending=${encodeURIComponent(result.printrove.errorCode)}`
+        : '';
       navigate(
-        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}`
+        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}${ptFlag}`
       );
     } catch (err: any) {
       if (err?.code !== 'PAYMENT_CANCELLED') {
@@ -1185,6 +1216,17 @@ export const VirtualTryOnPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <ShippingCheckoutModal
+        isOpen={isShippingModalOpen}
+        onClose={() => setIsShippingModalOpen(false)}
+        onConfirm={handleConfirmShippingAndPay}
+        totalLabel={formatPrice(selectedProduct.priceINR >= 2000 ? selectedProduct.priceINR : selectedProduct.priceINR + 150)}
+        itemCount={1}
+        initialUser={user}
+        isSubmitting={isCheckingOut}
+        externalError={checkoutError}
+      />
     </div>
   );
 };

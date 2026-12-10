@@ -1,5 +1,11 @@
 import { handleApiRequest } from '../server/apiRouter.mjs';
 
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
+
 export default async function handler(req, res) {
   try {
     const parsed = new URL(req.url || '/', 'http://localhost');

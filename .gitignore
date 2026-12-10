@@ -24,6 +24,10 @@ dist-ssr/
 .env.*
 !.env.example
 
+# Vercel local project state
+.vercel
+.env.local
+
 # Editor / IDE
 .vscode/
 .idea/

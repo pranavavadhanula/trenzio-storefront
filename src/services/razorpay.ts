@@ -4,6 +4,10 @@ const RAZORPAY_SCRIPT_URL = 'https://checkout.razorpay.com/v1/checkout.js';
 
 export interface RazorpayLineItem {
   productId: string;
+  selectedVariantId?: string;
+  templateVariantId?: number;
+  sku?: string;
+  source?: 'shopify' | 'printrove';
   name: string;
   size: string;
   color: string;
@@ -17,10 +21,24 @@ export interface RazorpayCustomer {
   phone?: string;
 }
 
+export interface ShippingDetails {
+  name: string;
+  email: string;
+  phone: string;
+  address1: string;
+  address2?: string;
+  city: string;
+  state: string;
+  pincode: string;
+  country: string;
+}
+
 export interface RazorpayCheckoutOptions {
   items: RazorpayLineItem[];
   couponCode?: string;
   customer?: RazorpayCustomer;
+  shippingDetails?: ShippingDetails;
+  idempotencyKey?: string;
   notes?: Record<string, string>;
 }
 
@@ -29,6 +47,14 @@ export interface RazorpayPaymentResult {
   publicOrderId?: string | null;
   paymentId: string;
   amountINR: number;
+  printrove?: {
+    submitted: boolean;
+    skipped: boolean;
+    printroveOrderId?: number | null;
+    printroveOrderNumber?: string | null;
+    status?: string | null;
+    errorCode?: string | null;
+  } | null;
 }
 
 export type RazorpayErrorCode = 'PAYMENT_CANCELLED' | 'SCRIPT_LOAD_FAILED' | 'NOT_CONFIGURED' | 'VERIFICATION_FAILED';
@@ -112,6 +138,8 @@ export async function startRazorpayCheckout({
   items,
   couponCode,
   customer,
+  shippingDetails,
+  idempotencyKey,
   notes,
 }: RazorpayCheckoutOptions): Promise<RazorpayPaymentResult> {
   if (!items.length) {
@@ -125,6 +153,27 @@ export async function startRazorpayCheckout({
   if (totals.totalINR <= 0) {
     throw new RazorpayCheckoutError('Your order total is not payable. Please review your bag.');
   }
+
+  const formattedShippingAddress = shippingDetails
+    ? [
+        shippingDetails.address1,
+        shippingDetails.address2,
+        shippingDetails.city,
+        shippingDetails.state,
+        shippingDetails.pincode,
+        shippingDetails.country,
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : undefined;
+
+  const effectiveCustomer = shippingDetails
+    ? {
+        name: shippingDetails.name || customer?.name,
+        email: shippingDetails.email || customer?.email,
+        phone: shippingDetails.phone || customer?.phone,
+      }
+    : customer;
 
   const order = await postJson<{
     orderId: string;
@@ -140,7 +189,10 @@ export async function startRazorpayCheckout({
     receipt: buildReceipt(),
     items,
     couponCode: coupon?.code || '',
-    customer,
+    customer: effectiveCustomer,
+    shippingDetails,
+    shippingAddress: formattedShippingAddress,
+    idempotencyKey,
     notes: {
       ...notes,
       coupon: coupon?.code || '',
@@ -182,9 +234,9 @@ export async function startRazorpayCheckout({
       description: `${items.reduce((count, item) => count + item.quantity, 0)} item(s) · Charged in INR`,
       image: '/images/trevori_logo.jpg',
       prefill: {
-        name: customer?.name || '',
-        email: customer?.email || '',
-        contact: customer?.phone || '',
+        name: effectiveCustomer?.name || '',
+        email: effectiveCustomer?.email || '',
+        contact: effectiveCustomer?.phone || '',
       },
       notes: {
         coupon: coupon?.code || '',
@@ -210,6 +262,7 @@ export async function startRazorpayCheckout({
             orderId: string;
             paymentId: string;
             publicOrderId?: string | null;
+            printrove?: RazorpayPaymentResult['printrove'];
           }>('/api/razorpay/verify', {
             razorpay_order_id: response.razorpay_order_id,
             razorpay_payment_id: response.razorpay_payment_id,
@@ -228,6 +281,7 @@ export async function startRazorpayCheckout({
             publicOrderId: verification.publicOrderId || order.publicOrderId,
             paymentId: verification.paymentId,
             amountINR: order.amount / 100,
+            printrove: verification.printrove || null,
           });
         } catch (err) {
           fail(

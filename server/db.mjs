@@ -136,10 +136,178 @@ export async function ensureSchema() {
         await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address text');
         await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_notes text');
         await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()');
+        await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_details jsonb NOT NULL DEFAULT '{}'::jsonb`);
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS idempotency_key text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_order_id bigint');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_order_number text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_reference_number text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_status text');
+        await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_submission_status text NOT NULL DEFAULT 'none'`);
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_idempotency_key text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_courier text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_tracking_url text');
+        await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_tracking_events jsonb NOT NULL DEFAULT '[]'::jsonb`);
+        await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_timeline jsonb NOT NULL DEFAULT '[]'::jsonb`);
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_error_code text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_last_error text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_retry_count integer NOT NULL DEFAULT 0');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_next_retry_at timestamptz');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_submitted_at timestamptz');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS printrove_synced_at timestamptz');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS shopify_order_id text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS shopify_order_name text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS shopify_sync_status text');
+        await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS shopify_last_error text');
 
         await client.query('CREATE INDEX IF NOT EXISTS orders_created_idx ON orders(created_at DESC)');
         await client.query('CREATE INDEX IF NOT EXISTS orders_status_idx ON orders(status)');
         await client.query('CREATE INDEX IF NOT EXISTS orders_email_idx ON orders(lower(customer_email))');
+        await client.query('CREATE UNIQUE INDEX IF NOT EXISTS orders_razorpay_payment_idx ON orders(razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL');
+        await client.query('CREATE UNIQUE INDEX IF NOT EXISTS orders_idempotency_idx ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL');
+        await client.query('CREATE UNIQUE INDEX IF NOT EXISTS orders_printrove_order_idx ON orders(printrove_order_id) WHERE printrove_order_id IS NOT NULL');
+        await client.query('CREATE INDEX IF NOT EXISTS orders_printrove_sub_status_idx ON orders(printrove_submission_status)');
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS integration_tokens (
+            provider text PRIMARY KEY,
+            access_token text,
+            refresh_token text,
+            expires_at timestamptz,
+            refresh_expires_at timestamptz,
+            merchant_id text,
+            meta jsonb NOT NULL DEFAULT '{}'::jsonb,
+            updated_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS printrove_products (
+            id text PRIMARY KEY,
+            printrove_product_id bigint NOT NULL UNIQUE,
+            parent_product_id integer,
+            category_id integer,
+            name text NOT NULL,
+            category text NOT NULL,
+            gender text NOT NULL DEFAULT 'Unisex',
+            price_inr integer NOT NULL DEFAULT 0,
+            base_price numeric(10,2),
+            print_cost numeric(10,2),
+            total_price numeric(10,2),
+            print_type text,
+            description text,
+            mockup jsonb NOT NULL DEFAULT '{}'::jsonb,
+            variants jsonb NOT NULL DEFAULT '[]'::jsonb,
+            product_payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+            design_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+            publication_status text NOT NULL DEFAULT 'published',
+            is_complete boolean NOT NULL DEFAULT true,
+            attention_reason text,
+            in_stock boolean NOT NULL DEFAULT true,
+            stock_count integer NOT NULL DEFAULT 0,
+            custom_title text,
+            custom_price_inr integer,
+            custom_seo_title text,
+            custom_seo_description text,
+            is_featured boolean NOT NULL DEFAULT false,
+            sort_order integer NOT NULL DEFAULT 0,
+            shopify_product_id text,
+            shopify_product_url text,
+            shopify_variant_map jsonb NOT NULL DEFAULT '{}'::jsonb,
+            shopify_push_job_id bigint,
+            shopify_push_status text,
+            shopify_sync_error text,
+            is_active boolean NOT NULL DEFAULT true,
+            discontinued_at timestamptz,
+            source_updated_at timestamptz,
+            synced_at timestamptz NOT NULL DEFAULT now(),
+            created_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        // Safe upgrades for printrove_products created by an earlier revision.
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS parent_product_id integer');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS category_id integer');
+        await client.query(`ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS design_ids jsonb NOT NULL DEFAULT '[]'::jsonb`);
+        await client.query(`ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS publication_status text NOT NULL DEFAULT 'published'`);
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS is_complete boolean NOT NULL DEFAULT true');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS attention_reason text');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS in_stock boolean NOT NULL DEFAULT true');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS stock_count integer NOT NULL DEFAULT 0');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS custom_title text');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS custom_price_inr integer');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS custom_seo_title text');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS custom_seo_description text');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS is_featured boolean NOT NULL DEFAULT false');
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0');
+        await client.query(`ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS shopify_variant_map jsonb NOT NULL DEFAULT '{}'::jsonb`);
+        await client.query('ALTER TABLE printrove_products ADD COLUMN IF NOT EXISTS discontinued_at timestamptz');
+
+        await client.query('CREATE INDEX IF NOT EXISTS printrove_products_active_idx ON printrove_products(is_active, synced_at DESC)');
+        await client.query('CREATE INDEX IF NOT EXISTS printrove_products_pub_idx ON printrove_products(publication_status, is_active, sort_order ASC)');
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS printrove_designs (
+            id bigint PRIMARY KEY,
+            name text NOT NULL,
+            width integer,
+            height integer,
+            extension text,
+            original_url text,
+            thumbnail_url text,
+            linked_product_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+            raw_payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+            synced_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS printrove_settings (
+            id text PRIMARY KEY,
+            pricing_mode text NOT NULL DEFAULT 'markup_multiplier',
+            markup_multiplier numeric(6,2) NOT NULL DEFAULT 2.50,
+            fixed_margin_inr integer NOT NULL DEFAULT 500,
+            round_to_99 boolean NOT NULL DEFAULT true,
+            shipping_buffer_inr integer NOT NULL DEFAULT 0,
+            auto_publish_complete boolean NOT NULL DEFAULT true,
+            poll_interval_seconds integer NOT NULL DEFAULT 120,
+            last_product_sync_at timestamptz,
+            last_product_sync_status text,
+            last_product_sync_error text,
+            last_order_sync_at timestamptz,
+            last_order_sync_status text,
+            last_order_sync_error text,
+            updated_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        await client.query(`
+          INSERT INTO printrove_settings (id) VALUES ('default') ON CONFLICT (id) DO NOTHING
+        `);
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS printrove_sync_logs (
+            id text PRIMARY KEY,
+            sync_type text NOT NULL,
+            status text NOT NULL,
+            summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+            error_message text,
+            created_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        await client.query('CREATE INDEX IF NOT EXISTS printrove_sync_logs_created_idx ON printrove_sync_logs(created_at DESC)');
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS webhook_events (
+            id text PRIMARY KEY,
+            provider text NOT NULL,
+            event_type text NOT NULL,
+            payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+            processed_at timestamptz NOT NULL DEFAULT now()
+          )
+        `);
+
+        await client.query('CREATE INDEX IF NOT EXISTS webhook_events_provider_idx ON webhook_events(provider, processed_at DESC)');
 
         await client.query(`
           CREATE TABLE IF NOT EXISTS rate_limits (

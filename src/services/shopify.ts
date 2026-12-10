@@ -51,6 +51,55 @@ export async function shopifyFetch<T>(query: string, variables: Record<string, a
   }
 }
 
+const COLOR_HEX_LOOKUP: Record<string, string> = {
+  black: '#171717',
+  'obsidian black': '#171717',
+  white: '#F8F8F6',
+  ivory: '#F4F1EA',
+  'ecru ivory': '#F4F1EA',
+  beige: '#D8CBB8',
+  taupe: '#B9AA96',
+  'warm taupe': '#B9AA96',
+  grey: '#A3A3A3',
+  gray: '#A3A3A3',
+  'ash grey': '#C9C9C9',
+  charcoal: '#363636',
+  navy: '#1E293B',
+  'navy blue': '#1E293B',
+  blue: '#2563EB',
+  olive: '#556B2F',
+  'olive green': '#556B2F',
+  green: '#2E5A44',
+  'forest green': '#2E5A44',
+  red: '#B91C1C',
+  crimson: '#991B1B',
+  'crimson red': '#991B1B',
+  maroon: '#6B1D2F',
+  brown: '#6B4423',
+};
+
+function resolveColorHex(name: string): string {
+  const key = name.trim().toLowerCase();
+  if (COLOR_HEX_LOOKUP[key]) return COLOR_HEX_LOOKUP[key];
+  for (const [candidate, hex] of Object.entries(COLOR_HEX_LOOKUP)) {
+    if (key.includes(candidate)) return hex;
+  }
+  return '#706B64';
+}
+
+function inferCategory(productType: string, tags: string[]): Product['category'] {
+  const raw = `${productType || ''} ${(tags || []).join(' ')}`.toLowerCase();
+  if (raw.includes('oversized')) return 'Oversized Tees';
+  if (raw.includes('hoodie')) return 'Hoodies';
+  if (raw.includes('sweatshirt') || raw.includes('fleece') || raw.includes('knit')) return 'Sweatshirts';
+  if (raw.includes('pant') || raw.includes('cargo') || raw.includes('trouser') || raw.includes('denim')) return 'Pants';
+  if (raw.includes('jacket') || raw.includes('outerwear') || raw.includes('coat')) return 'Jackets';
+  if (raw.includes('traditional') || raw.includes('kurta') || raw.includes('bandhgala') || raw.includes('lehenga') || raw.includes('saree')) return 'Traditional';
+  if (raw.includes('footwear') || raw.includes('shoe') || raw.includes('sneaker')) return 'Footwear';
+  if (raw.includes('accessor') || raw.includes('bag') || raw.includes('cap') || raw.includes('mug') || raw.includes('bottle')) return 'Accessories';
+  return (productType as Product['category']) || 'T-Shirts';
+}
+
 /**
  * Fetches products from Shopify Storefront API
  */
@@ -61,20 +110,29 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
         edges {
           node {
             id
+            handle
             title
             description
             productType
             tags
-            variants(first: 20) {
+            availableForSale
+            totalInventory
+            onlineStoreUrl
+            variants(first: 50) {
               edges {
                 node {
                   id
                   title
+                  sku
                   price {
                     amount
                     currencyCode
                   }
                   availableForSale
+                  quantityAvailable
+                  image {
+                    url
+                  }
                   selectedOptions {
                     name
                     value
@@ -82,7 +140,7 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
                 }
               }
             }
-            images(first: 5) {
+            images(first: 8) {
               edges {
                 node {
                   url
@@ -102,17 +160,24 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
         edges: Array<{
           node: {
             id: string;
+            handle?: string;
             title: string;
             description: string;
             productType: string;
             tags: string[];
+            availableForSale?: boolean;
+            totalInventory?: number | null;
+            onlineStoreUrl?: string | null;
             variants: {
               edges: Array<{
                 node: {
                   id: string;
                   title: string;
+                  sku?: string | null;
                   price: { amount: string; currencyCode: string };
                   availableForSale: boolean;
+                  quantityAvailable?: number | null;
+                  image?: { url: string } | null;
                   selectedOptions: Array<{ name: string; value: string }>;
                 };
               }>;
@@ -123,48 +188,99 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
           };
         }>;
       };
-    }>(query, { first: 30 });
+    }>(query, { first: 50 });
 
     if (!res || !res.products || !res.products.edges.length) {
       return [];
     }
 
     const liveProducts = res.products.edges.map(({ node }) => {
-      const firstVariant = node.variants.edges[0]?.node;
-      const price = firstVariant ? parseFloat(firstVariant.price.amount) : 1499;
-      const images = node.images.edges.map(e => e.node.url);
+      const variantNodes = node.variants.edges.map((e) => e.node);
+      const firstAvailable = variantNodes.find((v) => v.availableForSale) || variantNodes[0];
+      const rawPrice = firstAvailable ? parseFloat(firstAvailable.price.amount) : 0;
+      const images = node.images.edges.map((e) => e.node.url).filter(Boolean);
+
+      const colorMap = new Map<string, { name: string; hex: string }>();
+      const sizeSet = new Set<string>();
+
+      const mappedVariants = variantNodes.map((v) => {
+        const colorOpt = v.selectedOptions.find((o) =>
+          ['color', 'colour', 'shade', 'finish'].includes(o.name.toLowerCase())
+        );
+        const sizeOpt = v.selectedOptions.find((o) =>
+          ['size', 'fit'].includes(o.name.toLowerCase())
+        );
+        const colorName = colorOpt?.value?.trim() || 'Default';
+        const sizeName = sizeOpt?.value?.trim() || (v.title !== 'Default Title' ? v.title : 'Free Size');
+
+        if (colorName && colorName !== 'Default' && !colorMap.has(colorName)) {
+          colorMap.set(colorName, { name: colorName, hex: resolveColorHex(colorName) });
+        }
+        if (sizeName) {
+          sizeSet.add(sizeName);
+        }
+
+        return {
+          id: v.id,
+          color: colorName,
+          size: sizeName,
+          priceINR: parseFloat(v.price.amount) || rawPrice,
+          available: v.availableForSale,
+          quantityAvailable: v.quantityAvailable ?? null,
+          mockupFront: v.image?.url || undefined,
+          sku: v.sku || undefined,
+        };
+      });
+
+      const hasAvailableVariant = mappedVariants.some((v) => v.available);
+      const isInStock =
+        typeof node.availableForSale === 'boolean'
+          ? node.availableForSale && (mappedVariants.length === 0 || hasAvailableVariant)
+          : hasAvailableVariant;
+
+      const computedStockCount =
+        typeof node.totalInventory === 'number'
+          ? node.totalInventory
+          : mappedVariants.reduce((sum, v) => sum + (typeof v.quantityAvailable === 'number' ? v.quantityAvailable : 0), 0) || undefined;
+
+      const gender: 'Men' | 'Women' | 'Unisex' = node.tags.some((t) => t.toLowerCase() === 'women')
+        ? 'Women'
+        : node.tags.some((t) => t.toLowerCase() === 'men')
+        ? 'Men'
+        : 'Unisex';
+
+      const fallbackImg = images[0] || '/images/products/black.png';
 
       return {
         id: node.id,
+        handle: node.handle,
+        onlineStoreUrl: node.onlineStoreUrl || undefined,
+        source: 'shopify' as const,
         name: node.title,
-        category: (node.productType as any) || 'Oversized Tees',
-        gender: (node.tags.includes('Women') ? 'Women' : node.tags.includes('Men') ? 'Men' : 'Unisex') as 'Men' | 'Women' | 'Unisex',
-        priceINR: price > 0 ? price : 1499,
+        category: inferCategory(node.productType, node.tags),
+        gender,
+        priceINR: rawPrice > 0 ? rawPrice : 0,
         images: {
-          primary: images[0] || '/images/products/black.png',
-          secondary: images[1] || images[0] || '/images/products/ash-grey.png',
-          detail: images[2] || images[0] || '/images/products/beige.png',
+          primary: fallbackImg,
+          secondary: images[1] || fallbackImg,
+          detail: images[2] || images[1] || fallbackImg,
         },
-        colors: [
-          { name: 'Obsidian Black', hex: '#171717' },
-          { name: 'Warm Taupe', hex: '#B9AA96' },
-          { name: 'Ecru Ivory', hex: '#F4F1EA' },
-        ],
-        sizes: ['S', 'M', 'L', 'XL'],
-        fabric: '100% Bio-Washed Combed Cotton • Luxury French Terry Cotton',
-        fitDescription: node.description || 'Architectural oversized streetwear drape with reinforced collar.',
-        modelMeasurements: "Model is 6'1\" wearing size L.",
-        inStock: true,
-        stockCount: 25,
+        colors: Array.from(colorMap.values()),
+        sizes: Array.from(sizeSet),
+        fabric: node.tags.find((t) => t.toLowerCase().includes('cotton') || t.toLowerCase().includes('terry') || t.toLowerCase().includes('linen')) || 'Shopify Verified Garment',
+        fitDescription: node.description || 'Live item synced from Shopify store.',
+        modelMeasurements: '',
+        inStock: isInStock,
+        stockCount: computedStockCount,
         isNewArrival: true,
-        isBestSeller: true,
-        variants: node.variants.edges.map(v => ({
-          id: v.node.id,
-          color: v.node.selectedOptions.find(o => o.name.toLowerCase() === 'color')?.value || 'Default',
-          size: v.node.selectedOptions.find(o => o.name.toLowerCase() === 'size')?.value || 'M',
-          priceINR: parseFloat(v.node.price.amount) > 0 ? parseFloat(v.node.price.amount) : 1499,
-          available: v.node.availableForSale,
-        })),
+        isBestSeller: node.tags.some((t) => t.toLowerCase().includes('bestseller')),
+        styleTags: node.tags,
+        occasion: node.tags.filter((t) =>
+          ['party', 'college', 'casual', 'streetwear', 'classy', 'date', 'wedding', 'traditional', 'formal', 'summer'].includes(
+            t.toLowerCase()
+          )
+        ),
+        variants: mappedVariants,
       };
     });
 

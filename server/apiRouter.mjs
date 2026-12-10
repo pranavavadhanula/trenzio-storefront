@@ -40,16 +40,60 @@ import {
   isMailerConfigured,
   sendPasswordResetOtpEmail,
 } from './mailer.mjs';
-import { createRazorpayOrder, verifyRazorpayPaymentSignature } from './razorpay.mjs';
+import {
+  createRazorpayOrder,
+  fetchRazorpayPayment,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayWebhookSignature,
+} from './razorpay.mjs';
 import { computeOrderTotals, findCoupon } from './pricing.mjs';
+import { confirmCapturedPayment } from './paymentFlow.mjs';
 import { createBackup, exportStoreData, listBackups } from './backup.mjs';
-import { fetchPrintroveDesigns, fetchPrintroveStoreProducts } from './printrove.mjs';
+import {
+  PrintroveApiError,
+  PrintroveConfigError,
+  cancelPrintroveOrder,
+  checkPrintroveServiceability,
+  createPrintroveProductFromDesign,
+  fetchPrintroveDesigns,
+  fetchPrintroveStoreProducts,
+  getAdminPrintroveDesigns,
+  getAdminPrintroveProducts,
+  getPrintroveAccountOverview,
+  getPrintroveCatalogProductDetail,
+  getPrintroveCatalogTree,
+  getPrintroveSettings,
+  getPrintroveSyncLogs,
+  handlePrintroveWebhook,
+  lookupPrintrovePincode,
+  refreshSinglePrintroveProduct,
+  resolvePrintroveLineItem,
+  submitOrderToPrintrove,
+  syncAllActivePrintroveOrders,
+  syncOrderStatusFromPrintrove,
+  syncOrdersTrackingIfStale,
+  syncPrintroveCatalogToDb,
+  syncPrintroveProductsToShopify,
+  testPrintroveConnection,
+  updatePrintroveLibraryProduct,
+  updatePrintroveSettings,
+  updateTrevoriProductSettings,
+  uploadPrintroveDesign,
+} from './printrove.mjs';
 import {
   ShopifyConfigError,
   ShopifyRequestError,
   createShopifyCheckoutUrl,
+  ingestShopifyOrderWebhook,
+  pollShopifyPaidOrdersIntoDb,
+  resolveShopifyCheckoutLine,
   shopifyGraphql,
 } from './shopify.mjs';
+import {
+  getLiveServerCatalog,
+  handleFashionVision,
+  handleStylistChat,
+} from './aiAssistant.mjs';
 
 const ORDER_STATUSES = [
   'pending',
@@ -108,17 +152,21 @@ function appendCookie(res, cookie) {
   res.setHeader('Set-Cookie', [...previous, cookie]);
 }
 
-async function readJsonBody(req) {
+async function readRawBody(req, maxBytes = MAX_BODY_BYTES) {
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body === 'string') {
-      if (!req.body.trim()) return {};
-      return JSON.parse(req.body);
+      if (Buffer.byteLength(req.body, 'utf8') > maxBytes) {
+        throw new AuthError('Request payload is too large.', 413);
+      }
+      return req.body;
     }
     if (Buffer.isBuffer(req.body)) {
-      const text = req.body.toString('utf8');
-      return text.trim() ? JSON.parse(text) : {};
+      if (req.body.length > maxBytes) {
+        throw new AuthError('Request payload is too large.', 413);
+      }
+      return req.body.toString('utf8');
     }
-    return req.body;
+    return JSON.stringify(req.body);
   }
 
   return new Promise((resolve, reject) => {
@@ -127,7 +175,7 @@ async function readJsonBody(req) {
 
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(new AuthError('Request payload is too large.', 413));
         req.destroy();
         return;
@@ -136,17 +184,24 @@ async function readJsonBody(req) {
     });
 
     req.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8').trim();
-      if (!text) return resolve({});
-      try {
-        resolve(JSON.parse(text));
-      } catch {
-        reject(new AuthError('Invalid JSON body.', 400));
-      }
+      resolve(Buffer.concat(chunks).toString('utf8'));
     });
 
     req.on('error', reject);
   });
+}
+
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  if (req.body !== undefined && req.body !== null && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body;
+  }
+  const text = (await readRawBody(req, maxBytes)).trim();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new AuthError('Invalid JSON body.', 400);
+  }
 }
 
 function cleanText(value, maxLength = 200) {
@@ -198,8 +253,10 @@ async function verifyGoogleUserInfo(accessToken) {
 
   const profile = await response.json().catch(() => null);
   const email = normalizeEmail(profile?.email);
+  const isEmailVerified =
+    profile?.email_verified === true || profile?.email_verified === 'true';
 
-  if (!email || !isValidEmail(email) || profile?.email_verified === false) {
+  if (!email || !isValidEmail(email) || !isEmailVerified) {
     throw new AuthError('Google did not return a verified email address.', 401);
   }
 
@@ -487,6 +544,9 @@ async function handlePasswordChange(req, res) {
 const OTP_EXPIRY_MINUTES = 10;
 const OTP_RESEND_COOLDOWN_SECONDS = 45;
 const OTP_MAX_ATTEMPTS = 5;
+// Deliberately generic so responses never reveal whether an email is registered.
+const GENERIC_FORGOT_MESSAGE =
+  'If an account exists for this email, a 6-digit verification code has been sent. The code expires in 10 minutes. If you requested a code recently, please use the most recent one.';
 
 async function handleForgotPassword(req, res) {
   const ip = getClientIp(req);
@@ -499,24 +559,38 @@ async function handleForgotPassword(req, res) {
     throw new AuthError('Please enter a valid email address.', 400, 'INVALID_EMAIL');
   }
 
+  // Applies to known and unknown emails alike, so it cannot be used to probe accounts.
   await rateLimit(`otp:email:${email}`, 5, 15 * 60);
 
-  // Strictly look up the registered member by email; unregistered emails never receive an OTP.
+  // Check provider availability before looking up the account so configuration
+  // errors are reported identically for known and unknown emails.
+  if (!isMailerConfigured()) {
+    throw new MailNotConfiguredError();
+  }
+
+  const respondGeneric = () =>
+    sendJson(res, 200, {
+      ok: true,
+      email,
+      expiresInMinutes: OTP_EXPIRY_MINUTES,
+      cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      message: GENERIC_FORGOT_MESSAGE,
+    });
+
   const { rows: userRows } = await query(
     'SELECT id, name, email FROM users WHERE lower(email) = lower($1) LIMIT 1',
     [email]
   );
   const registeredUser = userRows[0];
 
+  // Unknown email: return the exact same generic response and send nothing.
   if (!registeredUser) {
-    throw new AuthError(
-      'No registered TREVORI account found for this email address. Verification OTPs can only be sent to registered email IDs.',
-      404,
-      'EMAIL_NOT_REGISTERED'
-    );
+    respondGeneric();
+    return;
   }
 
-  // Enforce cooldown between consecutive OTP dispatches for the same registered account.
+  // Cooldown between consecutive OTP dispatches for the same account. The generic
+  // response is still returned so callers cannot distinguish this case.
   const { rows: recentRows } = await query(
     `SELECT created_at
      FROM password_reset_otps
@@ -528,17 +602,9 @@ async function handleForgotPassword(req, res) {
   if (recentRows[0]?.created_at) {
     const elapsedSec = Math.floor((Date.now() - new Date(recentRows[0].created_at).getTime()) / 1000);
     if (elapsedSec < OTP_RESEND_COOLDOWN_SECONDS) {
-      const waitSec = OTP_RESEND_COOLDOWN_SECONDS - elapsedSec;
-      throw new AuthError(
-        `A verification OTP was just sent. Please wait ${waitSec}s before requesting a new code.`,
-        429,
-        'OTP_COOLDOWN'
-      );
+      respondGeneric();
+      return;
     }
-  }
-
-  if (!isMailerConfigured()) {
-    throw new MailNotConfiguredError();
   }
 
   const otp = generateNumericOtp(6);
@@ -546,18 +612,35 @@ async function handleForgotPassword(req, res) {
   const otpId = `otp_${crypto.randomUUID()}`;
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-  // Clean up expired rows and invalidate prior unused codes for this account.
-  await query('DELETE FROM password_reset_otps WHERE expires_at < now() - interval \'1 day\'');
-  await query(
-    'UPDATE password_reset_otps SET used_at = now() WHERE user_id = $1 AND used_at IS NULL',
-    [registeredUser.id]
-  );
-
-  await query(
-    `INSERT INTO password_reset_otps (id, user_id, email, otp_hash, expires_at)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [otpId, registeredUser.id, registeredUser.email, otpHash, expiresAt]
-  );
+  // Invalidate any previous unused code and issue the new one atomically so two
+  // concurrent requests cannot leave two active codes for the same account.
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    // Serialise issuance per account so concurrent requests cannot leave two
+    // active codes: the later request always invalidates the earlier one.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [registeredUser.id]);
+    await client.query('DELETE FROM password_reset_otps WHERE expires_at < now() - interval \'1 day\'');
+    await client.query(
+      'UPDATE password_reset_otps SET used_at = now() WHERE user_id = $1 AND used_at IS NULL',
+      [registeredUser.id]
+    );
+    await client.query(
+      `INSERT INTO password_reset_otps (id, user_id, email, otp_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [otpId, registeredUser.id, registeredUser.email, otpHash, expiresAt]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* ignore rollback failure */
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 
   try {
     // Recipient is strictly bound to registeredUser.email from PostgreSQL.
@@ -568,18 +651,18 @@ async function handleForgotPassword(req, res) {
       expiresMinutes: OTP_EXPIRY_MINUTES,
     });
   } catch (err) {
-    // Remove un-delivered OTP so the customer does not get locked into a cooldown for a failed send.
+    // Remove un-delivered OTP so the customer is not left with a dead code.
     await query('DELETE FROM password_reset_otps WHERE id = $1', [otpId]).catch(() => {});
-    throw err;
+    // Never surface delivery failures: a 502 for known accounts (e.g. the test
+    // sender rejecting a non-owner recipient) but 200 for unknown ones would
+    // reveal which emails are registered. Log server-side only.
+    console.error(
+      '[auth] Password reset OTP delivery failed:',
+      err?.code || err?.name || err?.message || 'unknown error'
+    );
   }
 
-  sendJson(res, 200, {
-    ok: true,
-    email: registeredUser.email,
-    expiresInMinutes: OTP_EXPIRY_MINUTES,
-    cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
-    message: `A 6-digit verification OTP has been sent to ${registeredUser.email}.`,
-  });
+  respondGeneric();
 }
 
 async function handleResetPassword(req, res) {
@@ -608,10 +691,11 @@ async function handleResetPassword(req, res) {
   const registeredUser = userRows[0];
 
   if (!registeredUser) {
+    // Same generic message as an invalid/expired code so unknown emails are not revealed.
     throw new AuthError(
-      'No registered TREVORI account found for this email address.',
-      404,
-      'EMAIL_NOT_REGISTERED'
+      'The verification code is invalid or has expired. Please request a new code.',
+      400,
+      'OTP_EXPIRED'
     );
   }
 
@@ -673,13 +757,24 @@ async function handleResetPassword(req, res) {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
+    // Consume the code atomically. A concurrent request using the same code will
+    // fail this conditional update, so a code can only ever reset one password.
+    const consumed = await client.query(
+      'UPDATE password_reset_otps SET used_at = now() WHERE id = $1 AND used_at IS NULL',
+      [activeOtp.id]
+    );
+    if (!consumed.rowCount) {
+      throw new AuthError(
+        'The verification code is invalid or has expired. Please request a new code.',
+        400,
+        'OTP_EXPIRED'
+      );
+    }
     await client.query('UPDATE users SET password_hash = $2 WHERE id = $1', [
       registeredUser.id,
       passwordHash,
     ]);
-    await client.query('UPDATE password_reset_otps SET used_at = now() WHERE id = $1', [
-      activeOtp.id,
-    ]);
+    // Force a fresh sign-in everywhere after a password reset.
     await client.query('DELETE FROM sessions WHERE user_id = $1', [registeredUser.id]);
     await client.query('COMMIT');
   } catch (err) {
@@ -722,10 +817,63 @@ function mapOrderRow(row) {
     status: row.status || 'pending',
     trackingNumber: row.tracking_number || '',
     shippingAddress: row.shipping_address || '',
+    shippingDetails: row.shipping_details || {},
     adminNotes: row.admin_notes || '',
+    printroveOrderId: row.printrove_order_id ? Number(row.printrove_order_id) : null,
+    printroveOrderNumber: row.printrove_order_number || null,
+    printroveReferenceNumber: row.printrove_reference_number || null,
+    printroveStatus: row.printrove_status || null,
+    printroveSubmissionStatus: row.printrove_submission_status || 'none',
+    printroveCourier: row.printrove_courier || null,
+    printroveTrackingUrl: row.printrove_tracking_url || null,
+    printroveTrackingEvents: Array.isArray(row.printrove_tracking_events) ? row.printrove_tracking_events : [],
+    printroveTimeline: Array.isArray(row.printrove_timeline) ? row.printrove_timeline : [],
+    printroveErrorCode: row.printrove_error_code || null,
+    printroveLastError: row.printrove_last_error || null,
+    printroveSubmittedAt: row.printrove_submitted_at || null,
+    printroveSyncedAt: row.printrove_synced_at || null,
+    shopifyOrderId: row.shopify_order_id || null,
+    shopifyOrderName: row.shopify_order_name || null,
+    shopifySyncStatus: row.shopify_sync_status || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     paidAt: row.paid_at,
+  };
+}
+
+function sanitizeShippingDetails(body, fallbackCustomer = {}, session = null) {
+  const raw =
+    body.shippingDetails && typeof body.shippingDetails === 'object'
+      ? body.shippingDetails
+      : {};
+  const customer = body.customer && typeof body.customer === 'object' ? body.customer : fallbackCustomer;
+
+  const name = cleanName(raw.name || customer.name || session?.name || '');
+  const email = normalizeEmail(raw.email || customer.email || session?.email || '');
+  const phoneRaw = cleanText(raw.phone || customer.phone || session?.phone || '', 40);
+  const address1 = cleanText(raw.address1 || body.shippingAddress || customer.address || '', 240);
+  const address2 = cleanText(raw.address2 || '', 120);
+  const city = cleanText(raw.city || '', 80);
+  const state = cleanText(raw.state || '', 80);
+  const pincode = cleanText(raw.pincode || '', 20).replace(/\s+/g, '');
+  const country = cleanText(raw.country || 'India', 60) || 'India';
+
+  const formattedAddress = [address1, address2, city, state, pincode, country]
+    .filter(Boolean)
+    .join(', ')
+    .slice(0, 500);
+
+  return {
+    name,
+    email,
+    phone: phoneRaw,
+    address1,
+    address2,
+    city,
+    state,
+    pincode,
+    country,
+    formattedAddress,
   };
 }
 
@@ -753,85 +901,162 @@ function sanitizeLineItems(items) {
 
     return {
       productId: cleanText(item.productId, 120),
+      selectedVariantId: item?.selectedVariantId ? cleanText(item.selectedVariantId, 120) : undefined,
+      templateVariantId: Number.isInteger(Number(item?.templateVariantId)) && Number(item.templateVariantId) > 0
+        ? Number(item.templateVariantId)
+        : undefined,
+      shopifyVariantId: item?.shopifyVariantId ? cleanText(item.shopifyVariantId, 120) : undefined,
+      sku: item?.sku ? cleanText(item.sku, 200) : undefined,
+      image: item?.image && typeof item.image === 'string' && item.image.startsWith('http') ? item.image : undefined,
       name: cleanText(item.name, 200),
       size: cleanText(item.size, 20),
       color: cleanText(item.color, 40),
       quantity,
       unitPriceINR,
+      source: item?.source === 'printrove' || String(item.productId).startsWith('printrove-') ? 'printrove' : 'shopify',
     };
   });
 }
 
+async function resolveAuthoritativeLineItems(sanitizedItems) {
+  const resolved = [];
+  for (const item of sanitizedItems) {
+    if (item.source === 'printrove') {
+      const serverItem = await resolvePrintroveLineItem(item);
+      if (!serverItem) {
+        throw new AuthError(`"${item.name}" is currently unavailable or unpublished.`, 400);
+      }
+      if (!serverItem.available) {
+        throw new AuthError(`"${serverItem.name}" (${serverItem.color} / ${serverItem.size}) is currently out of stock.`, 400);
+      }
+      resolved.push(serverItem);
+      continue;
+    }
+    resolved.push(item);
+  }
+  return resolved;
+}
+
 async function handleCreateOrder(req, res) {
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Checkout is temporarily unavailable because order storage is not configured.');
+  }
   const body = await readJsonBody(req);
-  const items = sanitizeLineItems(body.items);
+  const sanitized = sanitizeLineItems(body.items);
+  const items = await resolveAuthoritativeLineItems(sanitized);
   const couponCode = cleanText(body.couponCode, 40).toUpperCase();
+  const idempotencyKey = cleanText(
+    body.idempotencyKey || req.headers?.['idempotency-key'] || '',
+    120
+  );
+
+  const session = await getSession(req).catch(() => null);
+  const shipping = sanitizeShippingDetails(body, body.customer, session);
+  const containsPrintrove = items.some(
+    (item) => item.source === 'printrove' || String(item.productId || '').startsWith('printrove-')
+  );
+
+  // Printrove fulfillment requires complete shipping details before payment.
+  if (containsPrintrove) {
+    const phoneDigits = shipping.phone.replace(/\D/g, '');
+    if (shipping.name.length < 3) {
+      throw new AuthError('Please enter your full name (minimum 3 characters) for delivery.', 400);
+    }
+    if (phoneDigits.length < 10) {
+      throw new AuthError('Please enter a valid 10-digit mobile number for courier updates.', 400);
+    }
+    if (shipping.address1.length < 5 || !shipping.city || !shipping.state) {
+      throw new AuthError('Please complete your full street address, city, and state for delivery.', 400);
+    }
+    if (shipping.country.toLowerCase() === 'india' && !/^\d{6}$/.test(shipping.pincode)) {
+      throw new AuthError('Please enter a valid 6-digit PIN code for delivery.', 400);
+    }
+  }
+
+  // Persist an internal pending record before opening payment. This makes order
+  // history durable before the customer can authorize a charge.
+  await ensureSchema();
+  let publicOrderId = generateOrderId();
+  const existingIdempotency = idempotencyKey
+    ? await query('SELECT id, razorpay_order_id, total_inr, currency, status FROM orders WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey])
+    : { rows: [] };
+  if (existingIdempotency.rows[0]) {
+    const existing = existingIdempotency.rows[0];
+    if (existing.status === 'pending' && existing.razorpay_order_id) {
+      sendJson(res, 200, {
+        orderId: existing.razorpay_order_id,
+        publicOrderId: existing.id,
+        amount: existing.total_inr * 100,
+        currency: existing.currency || 'INR',
+        keyId: process.env.RAZORPAY_KEY_ID || '',
+        reused: true,
+      });
+      return;
+    }
+    throw new AuthError('This checkout attempt has already been used. Start checkout again.', 409);
+  }
 
   const subtotalINR = items.reduce((sum, item) => sum + item.unitPriceINR * item.quantity, 0);
   const coupon = findCoupon(couponCode, subtotalINR);
   const totals = computeOrderTotals(subtotalINR, coupon);
-
   if (totals.totalINR <= 0) {
     throw new AuthError('This order is not payable. Please review your bag.', 400);
   }
 
+  await query(
+    `INSERT INTO orders (
+       id, user_id, customer_name, customer_email, customer_phone, items,
+       coupon_code, subtotal_inr, discount_inr, shipping_inr, total_inr,
+       currency, status, shipping_address, shipping_details, idempotency_key,
+       printrove_submission_status
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'INR','pending',$12,$13,$14,$15)
+     ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
+    [publicOrderId, session?.user_id || null, shipping.name, shipping.email, shipping.phone,
+      JSON.stringify(items), coupon?.code || null, totals.subtotalINR, totals.discountINR,
+      totals.shippingINR, totals.totalINR, shipping.formattedAddress,
+      JSON.stringify({ name: shipping.name, email: shipping.email, phone: shipping.phone,
+        address1: shipping.address1, address2: shipping.address2, city: shipping.city,
+        state: shipping.state, pincode: shipping.pincode, country: shipping.country }),
+      idempotencyKey || null, containsPrintrove ? 'pending' : 'none']
+  );
+
+  const persisted = await query('SELECT id, razorpay_order_id FROM orders WHERE id = $1 LIMIT 1', [publicOrderId]);
+  if (!persisted.rows[0]) {
+    const conflict = idempotencyKey
+      ? await query('SELECT id, razorpay_order_id, total_inr, currency, status FROM orders WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey])
+      : { rows: [] };
+    const prior = conflict.rows[0];
+    if (prior?.status === 'pending' && prior.razorpay_order_id) {
+      sendJson(res, 200, { orderId: prior.razorpay_order_id, publicOrderId: prior.id,
+        amount: prior.total_inr * 100, currency: prior.currency || 'INR',
+        keyId: process.env.RAZORPAY_KEY_ID || '', reused: true });
+      return;
+    }
+    throw new AuthError('Checkout could not be reserved. Please try again.', 409);
+  }
+
   const notes = {
     ...(body.notes && typeof body.notes === 'object' ? body.notes : {}),
+    publicOrderId,
     coupon: coupon?.code || '',
     itemCount: String(items.reduce((count, item) => count + item.quantity, 0)),
     subtotalINR: String(totals.subtotalINR),
     shippingINR: String(totals.shippingINR),
+    hasPrintrove: containsPrintrove ? 'true' : 'false',
   };
 
-  const razorpayOrder = await createRazorpayOrder({
-    amountINR: totals.totalINR,
-    currency: 'INR',
-    receipt: body.receipt,
-    notes,
-  });
-
-  let publicOrderId = null;
-
-  if (isDatabaseConfigured()) {
-    try {
-      await ensureSchema();
-
-      const session = await getSession(req).catch(() => null);
-      const customer = body.customer && typeof body.customer === 'object' ? body.customer : {};
-
-      const customerName = cleanName(customer.name || session?.name || '');
-      const customerEmail = normalizeEmail(customer.email || session?.email || '');
-      const customerPhone = cleanText(customer.phone || session?.phone || '', 40);
-      const shippingAddress = cleanText(body.shippingAddress || customer.address || '', 500);
-
-      publicOrderId = generateOrderId();
-
-      await query(
-        `INSERT INTO orders (id, razorpay_order_id, user_id, customer_name, customer_email,
-                             customer_phone, items, coupon_code, subtotal_inr, discount_inr,
-                             shipping_inr, total_inr, currency, status, shipping_address)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'INR', 'pending', $13)`,
-        [
-          publicOrderId,
-          razorpayOrder.orderId,
-          session?.user_id || null,
-          customerName,
-          customerEmail,
-          customerPhone,
-          JSON.stringify(items),
-          coupon?.code || null,
-          totals.subtotalINR,
-          totals.discountINR,
-          totals.shippingINR,
-          totals.totalINR,
-          shippingAddress,
-        ]
-      );
-    } catch (err) {
-      // Never block a customer's payment because persistence hiccuped.
-      console.error('[orders] Could not persist pending order:', err?.message || err);
-      publicOrderId = null;
-    }
+  let razorpayOrder;
+  try {
+    razorpayOrder = await createRazorpayOrder({ amountINR: totals.totalINR, currency: 'INR', receipt: body.receipt, notes });
+    const updated = await query(
+      `UPDATE orders SET razorpay_order_id = $2, updated_at = now()
+       WHERE id = $1 AND status = 'pending' AND razorpay_order_id IS NULL RETURNING id`,
+      [publicOrderId, razorpayOrder.orderId]
+    );
+    if (!updated.rows[0]) throw new Error('Pending order reservation could not be finalized.');
+  } catch (error) {
+    await query("UPDATE orders SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'", [publicOrderId]).catch(() => {});
+    throw error;
   }
 
   sendJson(res, 200, {
@@ -845,37 +1070,45 @@ async function handleCreateOrder(req, res) {
 
 async function handleVerifyPayment(req, res) {
   const body = await readJsonBody(req);
-
-  const verified = verifyRazorpayPaymentSignature({
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Payment was received, but order storage is unavailable. Support must reconcile this payment.');
+  }
+  await ensureSchema();
+  const confirmation = await confirmCapturedPayment({
     orderId: body.razorpay_order_id,
     paymentId: body.razorpay_payment_id,
     signature: body.razorpay_signature,
+    verifySignature: verifyRazorpayPaymentSignature,
+    fetchPayment: fetchRazorpayPayment,
+    getOrder: async (orderId) => (await query(
+      'SELECT id, total_inr, currency, status, razorpay_payment_id FROM orders WHERE razorpay_order_id = $1 LIMIT 1',
+      [orderId]
+    )).rows[0] || null,
+    markPaidOnce: async (orderId, paymentId) => (await query(
+      `UPDATE orders SET status = 'paid', razorpay_payment_id = $2,
+       paid_at = COALESCE(paid_at, now()), updated_at = now()
+       WHERE razorpay_order_id = $1 AND status = 'pending' AND razorpay_payment_id IS NULL
+       RETURNING id, total_inr, currency, status, razorpay_payment_id`,
+      [orderId, paymentId]
+    )).rows[0] || null,
   });
-
-  if (!verified) {
-    sendJson(res, 422, { verified: false, error: 'Payment signature verification failed.' });
+  if (!confirmation.ok) throw new AuthError(confirmation.error, confirmation.status);
+  const order = confirmation.order;
+  if (confirmation.duplicate) {
+    sendJson(res, 200, { verified: true, duplicate: true, orderId: body.razorpay_order_id,
+      paymentId: body.razorpay_payment_id, publicOrderId: order.id, printrove: null });
     return;
   }
 
-  let publicOrderId = null;
+  const publicOrderId = order.id;
+  let printroveResult = null;
 
-  if (isDatabaseConfigured()) {
-    try {
-      await ensureSchema();
-      const { rows } = await query(
-        `UPDATE orders
-         SET status = CASE WHEN status = 'pending' THEN 'paid' ELSE status END,
-             razorpay_payment_id = $2,
-             paid_at = COALESCE(paid_at, now()),
-             updated_at = now()
-         WHERE razorpay_order_id = $1
-         RETURNING id`,
-        [body.razorpay_order_id, body.razorpay_payment_id]
-      );
-      publicOrderId = rows[0]?.id || null;
-    } catch (err) {
-      console.error('[orders] Could not mark order paid:', err?.message || err);
-    }
+  if (publicOrderId) {
+        printroveResult = await submitOrderToPrintrove(publicOrderId).catch((err) => ({
+          submitted: false,
+          errorCode: err?.errorCode || 'ORDER_SUBMISSION_FAILED',
+          error: err?.message || 'Printrove fulfillment queued for retry.',
+        }));
   }
 
   sendJson(res, 200, {
@@ -883,6 +1116,135 @@ async function handleVerifyPayment(req, res) {
     orderId: body.razorpay_order_id,
     paymentId: body.razorpay_payment_id,
     publicOrderId,
+    printrove: printroveResult
+      ? {
+          submitted: Boolean(printroveResult.submitted),
+          skipped: Boolean(printroveResult.skipped),
+          printroveOrderId: printroveResult.printroveOrderId || null,
+          printroveOrderNumber: printroveResult.printroveOrderNumber || null,
+          status: printroveResult.printroveStatus || null,
+          errorCode: printroveResult.errorCode || null,
+        }
+      : null,
+  });
+}
+
+async function handleRazorpayWebhook(req, res) {
+  const rawBody = await readRawBody(req, MAX_BODY_BYTES);
+  const signature = String(req.headers?.['x-razorpay-signature'] || '');
+
+  if (!process.env.RAZORPAY_WEBHOOK_SECRET) {
+    throw new AuthError('RAZORPAY_WEBHOOK_SECRET is not configured.', 503);
+  }
+
+  if (!verifyRazorpayWebhookSignature(rawBody, signature)) {
+    throw new AuthError('Invalid Razorpay webhook signature.', 401);
+  }
+
+  const event = rawBody ? JSON.parse(rawBody) : {};
+  const eventType = String(event?.event || '');
+  const paymentEntity = event?.payload?.payment?.entity || {};
+  const orderEntity = event?.payload?.order?.entity || {};
+  const razorpayOrderId = paymentEntity.order_id || orderEntity.id || '';
+  const razorpayPaymentId = paymentEntity.id || '';
+  const eventKey = `razorpay:${event?.account_id || 'acct'}:${eventType}:${razorpayOrderId}:${razorpayPaymentId || event?.created_at || ''}`;
+
+  if (isDatabaseConfigured()) {
+    await ensureSchema();
+    const dedup = await query(
+      `INSERT INTO webhook_events (id, provider, event_type, payload)
+       VALUES ($1, 'razorpay', $2, $3)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id`,
+      [eventKey, eventType, JSON.stringify(event)]
+    );
+    if (dedup.rows.length === 0) {
+      sendJson(res, 200, { ok: true, duplicate: true });
+      return;
+    }
+
+    if (eventType === 'payment.captured' && razorpayOrderId && paymentEntity.status === 'captured') {
+      const { rows } = await query(
+        `UPDATE orders
+         SET status = 'paid',
+             razorpay_payment_id = $2,
+             paid_at = COALESCE(paid_at, now()),
+             updated_at = now()
+         WHERE razorpay_order_id = $1 AND status = 'pending'
+           AND razorpay_payment_id IS NULL AND currency = $3
+           AND total_inr * 100 = $4
+         RETURNING id`,
+        [razorpayOrderId, razorpayPaymentId, paymentEntity.currency, Number(paymentEntity.amount)]
+      );
+      const orderId = rows[0]?.id;
+      if (orderId) {
+        const printrove = await submitOrderToPrintrove(orderId).catch((err) => ({
+          submitted: false,
+          error: err?.message,
+        }));
+        sendJson(res, 200, { ok: true, orderId, printrove });
+        return;
+      }
+    }
+  }
+
+  sendJson(res, 200, { ok: true });
+}
+
+async function handlePrintroveWebhookRoute(req, res) {
+  const rawBody = await readRawBody(req, MAX_BODY_BYTES);
+  const signature = String(req.headers?.['x-printrove-signature'] || '');
+  const result = await handlePrintroveWebhook({ rawBody, signature });
+  sendJson(res, 200, { ok: true, ...result });
+}
+
+async function handleShopifyOrderWebhookRoute(req, res) {
+  const rawBody = await readRawBody(req, MAX_BODY_BYTES);
+  const hmacHeader = String(req.headers?.['x-shopify-hmac-sha256'] || '');
+  const webhookId = String(req.headers?.['x-shopify-webhook-id'] || '');
+  const result = await ingestShopifyOrderWebhook({ rawBody, hmacHeader, webhookId });
+
+  let printrove = null;
+  if (result.shouldSubmitToPrintrove && result.orderId) {
+    printrove = await submitOrderToPrintrove(result.orderId).catch((err) => ({
+      submitted: false,
+      errorCode: err?.errorCode || 'ORDER_SUBMISSION_FAILED',
+      error: err?.message || 'Printrove submission queued for retry.',
+    }));
+  }
+
+  sendJson(res, 200, { ok: true, ...result, printrove });
+}
+
+async function handleCartVerify(req, res) {
+  const body = await readJsonBody(req);
+  const sanitized = sanitizeLineItems(body.items);
+  const items = await resolveAuthoritativeLineItems(sanitized);
+  const couponCode = cleanText(body.couponCode, 40).toUpperCase();
+  const coupon = couponCode ? findCoupon(couponCode) : null;
+  const totals = computeOrderTotals(items, coupon);
+
+  let serviceableCouriers = null;
+  const pincode = cleanText(body.pincode, 10).replace(/\D/g, '');
+  if (pincode && /^\d{6}$/.test(pincode)) {
+    const totalWeightGrams = items.reduce(
+      (sum, item) => sum + (Number(item.weightGrams || 350) * Number(item.quantity || 1)),
+      0
+    );
+    serviceableCouriers = await checkPrintroveServiceability({
+      country: cleanText(body.country || 'India', 60) || 'India',
+      pincode,
+      weightGrams: Math.max(150, totalWeightGrams),
+      cod: false,
+    }).catch(() => null);
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    items,
+    totals,
+    coupon: coupon ? { code: coupon.code, discountType: coupon.type || 'percent' } : null,
+    serviceableCouriers,
   });
 }
 
@@ -895,7 +1257,7 @@ async function handleListMyOrders(req, res) {
 
   if (search) {
     params.push(`%${search}%`);
-    filter += ` AND (id ILIKE $2 OR razorpay_payment_id ILIKE $2)`;
+    filter += ` AND (id ILIKE $2 OR razorpay_payment_id ILIKE $2 OR printrove_order_number ILIKE $2)`;
   }
 
   const { rows } = await query(
@@ -903,7 +1265,22 @@ async function handleListMyOrders(req, res) {
     params
   );
 
-  sendJson(res, 200, { orders: rows.map(mapOrderRow) });
+  const syncedRows = await syncOrdersTrackingIfStale(rows).catch(() => rows);
+  sendJson(res, 200, { orders: syncedRows.map(mapOrderRow) });
+}
+
+async function handleGetMyOrderDetail(req, res, orderId) {
+  const session = await requireCustomer(req);
+  const { rows } = await query(
+    `SELECT * FROM orders WHERE id = $1 AND user_id = $2 LIMIT 1`,
+    [cleanText(orderId, 80), session.user_id]
+  );
+
+  const row = rows[0];
+  if (!row) throw new AuthError('Order not found.', 404);
+
+  const synced = (await syncOrdersTrackingIfStale([row]).catch(() => [row]))[0];
+  sendJson(res, 200, { order: mapOrderRow(synced) });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1004,6 +1381,7 @@ async function handleAdminOrders(req, res) {
   }
 
   const status = cleanText(url.searchParams.get('status'), 40);
+  const submissionStatus = cleanText(url.searchParams.get('submissionStatus'), 40);
   const search = cleanText(url.searchParams.get('q'), 120);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
 
@@ -1015,24 +1393,33 @@ async function handleAdminOrders(req, res) {
     conditions.push(`status = $${params.length}`);
   }
 
+  if (submissionStatus && ['none', 'pending', 'submitting', 'submitted', 'failed', 'skipped'].includes(submissionStatus)) {
+    params.push(submissionStatus);
+    conditions.push(`printrove_submission_status = $${params.length}`);
+  }
+
   if (search) {
     params.push(`%${search}%`);
     conditions.push(
-      `(id ILIKE $${params.length} OR customer_email ILIKE $${params.length} OR customer_name ILIKE $${params.length})`
+      `(id ILIKE $${params.length} OR customer_email ILIKE $${params.length} OR customer_name ILIKE $${params.length} OR printrove_order_number ILIKE $${params.length})`
     );
   }
 
   params.push(limit);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const [{ rows }, counts] = await Promise.all([
+  const [{ rows }, counts, pCounts] = await Promise.all([
     query(`SELECT * FROM orders ${where} ORDER BY created_at DESC LIMIT $${params.length}`, params),
     query('SELECT status, count(*)::int AS count FROM orders GROUP BY status'),
+    query('SELECT printrove_submission_status, count(*)::int AS count FROM orders GROUP BY printrove_submission_status'),
   ]);
 
+  const syncedRows = await syncOrdersTrackingIfStale(rows).catch(() => rows);
+
   sendJson(res, 200, {
-    orders: rows.map(mapOrderRow),
+    orders: syncedRows.map(mapOrderRow),
     statusCounts: Object.fromEntries(counts.rows.map((row) => [row.status, row.count])),
+    fulfillmentCounts: Object.fromEntries(pCounts.rows.map((row) => [row.printrove_submission_status || 'none', row.count])),
   });
 }
 
@@ -1108,59 +1495,230 @@ async function handleAdminDesigns(req, res) {
 
 async function handlePrintroveSync(req, res) {
   await requireAdmin(req);
-  const [products, designs] = await Promise.all([
-    fetchPrintroveStoreProducts(undefined, true),
-    fetchPrintroveDesigns(),
-  ]);
+  const catalogRes = await syncPrintroveCatalogToDb({ reason: 'admin_manual' });
 
   sendJson(res, 200, {
     status: 'success',
-    syncedAt: new Date().toISOString(),
-    productsCount: products.length,
-    designsCount: designs.length,
-    products,
-    designs,
+    syncedAt: catalogRes.syncedAt,
+    productsCount: catalogRes.products.length,
+    designsCount: catalogRes.stats?.designsCount || 0,
+    products: catalogRes.products,
+    stats: catalogRes.stats,
   });
 }
 
-async function handleBackups(req, res) {
+async function handlePrintroveShopifySync(req, res) {
   await requireAdmin(req);
+  const result = await syncPrintroveProductsToShopify();
+  sendJson(res, 200, result);
+}
 
+async function handlePrintroveStatus(req, res) {
+  await requireAdmin(req);
+  const overview = await getPrintroveAccountOverview();
+  sendJson(res, 200, overview);
+}
+
+async function handleAdminOrderPrintroveSubmit(req, res, orderId) {
+  await requireAdmin(req);
+  const result = await submitOrderToPrintrove(cleanText(orderId, 80), { forceRetry: true });
+  const { rows } = await query('SELECT * FROM orders WHERE id = $1', [cleanText(orderId, 80)]);
+  sendJson(res, result.submitted ? 200 : 422, {
+    ...result,
+    order: rows[0] ? mapOrderRow(rows[0]) : null,
+  });
+}
+
+async function handleAdminOrderPrintroveSync(req, res, orderId) {
+  await requireAdmin(req);
+  const updated = await syncOrderStatusFromPrintrove(cleanText(orderId, 80));
+  if (!updated) throw new AuthError('Order not found.', 404);
+  sendJson(res, 200, { ok: true, order: mapOrderRow(updated) });
+}
+
+async function handleAdminOrderPrintroveCancel(req, res, orderId) {
+  await requireAdmin(req);
+  const body = await readJsonBody(req).catch(() => ({}));
+  const result = await cancelPrintroveOrder(
+    cleanText(orderId, 80),
+    cleanText(body.reason || 'Cancelled by merchant admin', 240)
+  );
+  const { rows } = await query('SELECT * FROM orders WHERE id = $1', [cleanText(orderId, 80)]);
+  sendJson(res, 200, { ok: true, ...result, order: rows[0] ? mapOrderRow(rows[0]) : null });
+}
+
+async function handleAdminPrintroveTestConnection(req, res) {
+  await requireAdmin(req);
+  const overview = await testPrintroveConnection();
+  sendJson(res, overview.connected ? 200 : 502, overview);
+}
+
+async function handleAdminPrintroveProducts(req, res) {
+  await requireAdmin(req);
+  const products = await getAdminPrintroveProducts();
+  sendJson(res, 200, {
+    products,
+    count: products.length,
+    stats: {
+      totalImported: products.length,
+      published: products.filter((p) => p.isActive !== false && p.publicationStatus === 'published').length,
+      draft: products.filter((p) => p.isActive !== false && p.publicationStatus === 'draft').length,
+      archived: products.filter((p) => p.isActive === false || p.publicationStatus === 'archived').length,
+      needsAttention: products.filter((p) => p.isActive !== false && (!p.isComplete || !p.inStock || p.attentionReason)).length,
+    },
+  });
+}
+
+async function handleAdminPrintroveProductPatch(req, res, productId) {
+  await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const updated = await updateTrevoriProductSettings(cleanText(productId, 120), body);
+  sendJson(res, 200, { ok: true, product: updated });
+}
+
+async function handleAdminPrintroveProductRefresh(req, res, productId) {
+  await requireAdmin(req);
+  const updated = await refreshSinglePrintroveProduct(cleanText(productId, 120));
+  sendJson(res, 200, { ok: true, product: updated });
+}
+
+async function handleAdminPrintroveProductLibraryPatch(req, res, productId) {
+  await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const updated = await updatePrintroveLibraryProduct(cleanText(productId, 120), body);
+  sendJson(res, 200, { ok: true, product: updated });
+}
+
+async function handleAdminPrintroveProductCreate(req, res) {
+  await requireAdmin(req);
+  const body = await readJsonBody(req, 2 * 1024 * 1024);
+  const product = await createPrintroveProductFromDesign(body);
+  sendJson(res, 201, { ok: true, product });
+}
+
+async function handleAdminPrintroveCatalog(req, res) {
+  await requireAdmin(req);
+  const params = getUrl(req).searchParams;
+  const categoryId = params.get('categoryId');
+  const productId = params.get('productId');
+  if (categoryId && productId) {
+    const product = await getPrintroveCatalogProductDetail(categoryId, productId);
+    sendJson(res, 200, { product });
+    return;
+  }
+  const categories = await getPrintroveCatalogTree();
+  sendJson(res, 200, { categories });
+}
+
+async function handleAdminPrintroveDesigns(req, res) {
+  await requireAdmin(req);
   if (req.method === 'POST') {
-    const body = await readJsonBody(req).catch(() => ({}));
-    const summary = await createBackup({ label: body?.label });
-    sendJson(res, 201, { backup: summary });
+    const body = await readJsonBody(req, 12 * 1024 * 1024);
+    let fileBuffer = null;
+    let mimeType = 'image/png';
+    if (body?.dataUrl && typeof body.dataUrl === 'string') {
+      const match = body.dataUrl.match(/^data:(image\/(?:png|jpeg|jpg));base64,([A-Za-z0-9+/=]+)$/);
+      if (!match) {
+        throw new AuthError('Design upload requires a valid PNG or JPEG image.', 400);
+      }
+      mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+      fileBuffer = Buffer.from(match[2], 'base64');
+      if (fileBuffer.length > 10 * 1024 * 1024) {
+        throw new AuthError('Design image exceeds 10 MB upload limit.', 413);
+      }
+    }
+    const design = await uploadPrintroveDesign({
+      url: body?.url,
+      name: body?.name,
+      fileBuffer,
+      filename: body?.filename || (mimeType === 'image/jpeg' ? 'design.jpg' : 'design.png'),
+      mimeType,
+    });
+    sendJson(res, 201, { ok: true, design });
     return;
   }
 
-  const backups = await listBackups();
-  sendJson(res, 200, { backups });
+  const syncFirst = getUrl(req).searchParams.get('refresh') === 'true';
+  const designs = await getAdminPrintroveDesigns({ syncFirst });
+  sendJson(res, 200, { designs, count: designs.length });
 }
 
-async function handleExport(req, res) {
+async function handleAdminPrintroveSettings(req, res) {
   await requireAdmin(req);
-  const data = await exportStoreData();
-  const filename = `trevori-export-${new Date().toISOString().slice(0, 10)}.json`;
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  sendJson(res, 200, data);
+  if (req.method === 'PATCH') {
+    const body = await readJsonBody(req);
+    const settings = await updatePrintroveSettings(body, { resyncPricing: body?.resyncPricing !== false });
+    sendJson(res, 200, { ok: true, settings });
+    return;
+  }
+  const settings = await getPrintroveSettings();
+  sendJson(res, 200, { settings });
 }
 
-async function handleCronBackup(req, res) {
+async function handleAdminPrintroveLogs(req, res) {
+  await requireAdmin(req);
+  const limit = Number(getUrl(req).searchParams.get('limit') || 50);
+  const logs = await getPrintroveSyncLogs(limit);
+  sendJson(res, 200, { logs });
+}
+
+async function handleAdminPrintroveSyncOrders(req, res) {
+  await requireAdmin(req);
+  const shopifyPoll = await pollShopifyPaidOrdersIntoDb(20).catch((err) => ({
+    polled: 0,
+    ingested: 0,
+    orderIdsToSubmit: [],
+    error: err?.message,
+  }));
+  const shopifySubmissions = [];
+  for (const oid of shopifyPoll.orderIdsToSubmit || []) {
+    const sub = await submitOrderToPrintrove(oid).catch((err) => ({
+      orderId: oid,
+      submitted: false,
+      error: err?.message,
+    }));
+    shopifySubmissions.push(sub);
+  }
+  const orderSync = await syncAllActivePrintroveOrders();
+  sendJson(res, 200, {
+    ok: true,
+    shopifyPoll,
+    shopifySubmissions,
+    orderSync,
+  });
+}
+
+function assertCronAuthorized(req) {
   const secret = process.env.CRON_SECRET || '';
   if (!secret) {
-    throw new AuthError('Backup cron is not configured. Set CRON_SECRET.', 503);
+    throw new AuthError('Cron secret is not configured. Set CRON_SECRET.', 503);
   }
 
   const header = String(req.headers?.authorization || '');
   const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const provided = bearer || cleanText(getUrl(req).searchParams.get('secret'), 200);
-
-  if (!timingSafeStringEqual(provided, secret)) {
+  if (!timingSafeStringEqual(bearer, secret)) {
     throw new AuthError('Unauthorized.', 401);
   }
+}
 
+async function handleCronBackup(req, res) {
+  assertCronAuthorized(req);
   const summary = await createBackup({ label: 'scheduled' });
   sendJson(res, 200, { ok: true, backup: summary });
+}
+
+async function handleCronPrintroveSync(req, res) {
+  assertCronAuthorized(req);
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Printrove scheduled sync requires a database connection.');
+  }
+  const catalogRes = await syncPrintroveCatalogToDb({ reason: 'cron' });
+  sendJson(res, 200, {
+    ok: true,
+    syncedAt: catalogRes.syncedAt,
+    productsCount: catalogRes.products.length,
+    stats: catalogRes.stats,
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1174,7 +1732,9 @@ export async function handleApiRequest(req, res) {
   const method = String(req.method || 'GET').toUpperCase();
 
   try {
-    assertSameOrigin(req);
+    if (!path.startsWith('/api/webhooks/')) {
+      assertSameOrigin(req);
+    }
 
     if (isDatabaseConfigured()) {
       await ensureSchema();
@@ -1196,16 +1756,106 @@ export async function handleApiRequest(req, res) {
     if (path === '/api/auth/forgot-password' && method === 'POST') return await route(handleForgotPassword);
     if (path === '/api/auth/reset-password' && method === 'POST') return await route(handleResetPassword);
 
-    // ---- Orders / payments ----
+    // ---- Orders / payments / webhooks ----
     if (path === '/api/orders' && method === 'GET') return await route(handleListMyOrders);
+    const orderDetailMatch = path.match(/^\/api\/orders\/([^/]+)$/);
+    if (orderDetailMatch && method === 'GET') {
+      return await route((request, response) =>
+        handleGetMyOrderDetail(request, response, decodeURIComponent(orderDetailMatch[1]))
+      );
+    }
     if (path === '/api/razorpay/create-order' && method === 'POST') return await route(handleCreateOrder);
     if (path === '/api/razorpay/verify' && method === 'POST') return await route(handleVerifyPayment);
+    if (path === '/api/webhooks/razorpay' && method === 'POST') return await route(handleRazorpayWebhook);
+    if (path === '/api/webhooks/printrove' && method === 'POST') return await route(handlePrintroveWebhookRoute);
+    if (path === '/api/webhooks/shopify/orders' && method === 'POST') return await route(handleShopifyOrderWebhookRoute);
+
+    // ---- Storefront live catalog & cart verification ----
+    if (path === '/api/products' && method === 'GET') {
+      return await route(async (_req, response) => {
+        const force = getUrl(req).searchParams.get('refresh') === 'true';
+        const catalog = await getLiveServerCatalog(force);
+        sendJson(response, 200, {
+          status: 'success',
+          products: catalog.products,
+          count: catalog.products.length,
+          meta: catalog.meta,
+        });
+      });
+    }
+    const productDetailMatch = path.match(/^\/api\/products\/([^/]+)$/);
+    if (productDetailMatch && method === 'GET') {
+      return await route(async (_req, response) => {
+        const pid = decodeURIComponent(productDetailMatch[1]);
+        const catalog = await getLiveServerCatalog(false);
+        const found = catalog.products.find((p) => p.id === pid || String(p.handle || '') === pid);
+        if (!found) {
+          sendJson(response, 404, { error: 'Product not found.' });
+          return;
+        }
+        sendJson(response, 200, { product: found });
+      });
+    }
+    if ((path === '/api/cart/verify' || path === '/api/v1/checkout/quote') && method === 'POST') {
+      return await route(handleCartVerify);
+    }
 
     // ---- Admin ----
     if (path === '/api/admin/login' && method === 'POST') return await route(handleAdminLogin);
     if (path === '/api/admin/logout' && method === 'POST') return await route(handleAdminLogout);
     if (path === '/api/admin/me' && method === 'GET') return await route(handleAdminMe);
     if (path === '/api/admin/orders' && (method === 'GET' || method === 'PATCH')) return await route(handleAdminOrders);
+    const adminOrderSubmitMatch = path.match(/^\/api\/admin\/orders\/([^/]+)\/printrove-submit$/);
+    if (adminOrderSubmitMatch && method === 'POST') {
+      return await route((request, response) =>
+        handleAdminOrderPrintroveSubmit(request, response, decodeURIComponent(adminOrderSubmitMatch[1]))
+      );
+    }
+    const adminOrderSyncMatch = path.match(/^\/api\/admin\/orders\/([^/]+)\/printrove-sync$/);
+    if (adminOrderSyncMatch && method === 'POST') {
+      return await route((request, response) =>
+        handleAdminOrderPrintroveSync(request, response, decodeURIComponent(adminOrderSyncMatch[1]))
+      );
+    }
+    const adminOrderCancelMatch = path.match(/^\/api\/admin\/orders\/([^/]+)\/printrove-cancel$/);
+    if (adminOrderCancelMatch && method === 'POST') {
+      return await route((request, response) =>
+        handleAdminOrderPrintroveCancel(request, response, decodeURIComponent(adminOrderCancelMatch[1]))
+      );
+    }
+    if (path === '/api/admin/printrove/overview' && method === 'GET') return await route(handlePrintroveStatus);
+    if (path === '/api/admin/printrove/test-connection' && method === 'POST') return await route(handleAdminPrintroveTestConnection);
+    if (path === '/api/admin/printrove/products' && method === 'GET') return await route(handleAdminPrintroveProducts);
+    if (path === '/api/admin/printrove/products/create' && method === 'POST') return await route(handleAdminPrintroveProductCreate);
+    const adminProdRefreshMatch = path.match(/^\/api\/admin\/printrove\/products\/([^/]+)\/refresh$/);
+    if (adminProdRefreshMatch && method === 'POST') {
+      return await route((request, response) =>
+        handleAdminPrintroveProductRefresh(request, response, decodeURIComponent(adminProdRefreshMatch[1]))
+      );
+    }
+    const adminProdLibraryMatch = path.match(/^\/api\/admin\/printrove\/products\/([^/]+)\/library$/);
+    if (adminProdLibraryMatch && method === 'PATCH') {
+      return await route((request, response) =>
+        handleAdminPrintroveProductLibraryPatch(request, response, decodeURIComponent(adminProdLibraryMatch[1]))
+      );
+    }
+    const adminProdPatchMatch = path.match(/^\/api\/admin\/printrove\/products\/([^/]+)$/);
+    if (adminProdPatchMatch && method === 'PATCH') {
+      return await route((request, response) =>
+        handleAdminPrintroveProductPatch(request, response, decodeURIComponent(adminProdPatchMatch[1]))
+      );
+    }
+    if (path === '/api/admin/printrove/catalog' && method === 'GET') return await route(handleAdminPrintroveCatalog);
+    if (path === '/api/admin/printrove/designs' && (method === 'GET' || method === 'POST')) {
+      return await route(handleAdminPrintroveDesigns);
+    }
+    if (path === '/api/admin/printrove/settings' && (method === 'GET' || method === 'PATCH')) {
+      return await route(handleAdminPrintroveSettings);
+    }
+    if (path === '/api/admin/printrove/logs' && method === 'GET') return await route(handleAdminPrintroveLogs);
+    if (path === '/api/admin/printrove/sync-products' && method === 'POST') return await route(handlePrintroveSync);
+    if (path === '/api/admin/printrove/sync-orders' && method === 'POST') return await route(handleAdminPrintroveSyncOrders);
+    if (path === '/api/admin/printrove/sync-shopify' && method === 'POST') return await route(handlePrintroveShopifySync);
     if (path === '/api/admin/stats' && method === 'GET') return await route(handleAdminStats);
     if (path === '/api/admin/customers' && method === 'GET') return await route(handleAdminCustomers);
     if (path === '/api/admin/designs' && method === 'GET') return await route(handleAdminDesigns);
@@ -1244,6 +1894,46 @@ export async function handleApiRequest(req, res) {
       });
     }
 
+    // ---- AI Fashion Stylist & Live Catalog Search ----
+    if (path === '/api/ai/catalog' && method === 'GET') {
+      return await route(async (_req, response) => {
+        const force = getUrl(req).searchParams.get('refresh') === 'true';
+        const catalog = await getLiveServerCatalog(force);
+        sendJson(response, 200, catalog);
+      });
+    }
+
+    if (path === '/api/ai/chat' && method === 'POST') {
+      return await route(async (request, response) => {
+        const ip = getClientIp(request);
+        if (isDatabaseConfigured()) {
+          await rateLimit(`ai:chat:${ip}`, 40, 60);
+        }
+        const body = await readJsonBody(request, 8 * 1024 * 1024);
+        const result = await handleStylistChat({
+          message: body?.message,
+          imageDataUrl: body?.image,
+          history: body?.history,
+          preferences: body?.preferences,
+          pageContext: body?.pageContext,
+          req: request,
+        });
+        sendJson(response, result.status, result.payload);
+      });
+    }
+
+    if (path === '/api/ai/vision' && method === 'POST') {
+      return await route(async (request, response) => {
+        const ip = getClientIp(request);
+        if (isDatabaseConfigured()) {
+          await rateLimit(`ai:vision:${ip}`, 20, 60);
+        }
+        const body = await readJsonBody(request, 8 * 1024 * 1024);
+        const result = await handleFashionVision({ imageDataUrl: body?.image });
+        sendJson(response, result.status, result.payload);
+      });
+    }
+
     // ---- Printrove ----
     if (path === '/api/printrove/products' && method === 'GET') {
       return await route(async (_req, response) => {
@@ -1252,14 +1942,40 @@ export async function handleApiRequest(req, res) {
         sendJson(response, 200, { status: 'success', products, count: products.length });
       });
     }
+    const pincodeMatch = path.match(/^\/api\/printrove\/pincode\/([^/]+)$/);
+    if (pincodeMatch && method === 'GET') {
+      return await route(async (_req, response) => {
+        const result = await lookupPrintrovePincode(decodeURIComponent(pincodeMatch[1]));
+        sendJson(response, 200, result);
+      });
+    }
+    if (path === '/api/printrove/serviceability' && method === 'GET') {
+      return await route(async (_req, response) => {
+        const params = getUrl(req).searchParams;
+        const couriers = await checkPrintroveServiceability({
+          country: params.get('country') || 'India',
+          pincode: params.get('pincode') || '',
+          weightGrams: Number(params.get('weight') || 350),
+          cod: params.get('cod') === 'true',
+        });
+        sendJson(response, 200, { status: 'success', couriers });
+      });
+    }
     if (path === '/api/printrove/designs' && method === 'GET') return await route(handleAdminDesigns);
-    if (path === '/api/printrove/sync' && (method === 'POST' || method === 'GET')) {
+    if (path === '/api/printrove/status' && method === 'GET') return await route(handlePrintroveStatus);
+    if (path === '/api/printrove/sync' && method === 'POST') {
       return await route(handlePrintroveSync);
+    }
+    if (path === '/api/printrove/sync-shopify' && method === 'POST') {
+      return await route(handlePrintroveShopifySync);
     }
 
     // ---- Cron ----
     if (path === '/api/cron/backup' && (method === 'GET' || method === 'POST')) {
       return await route(handleCronBackup);
+    }
+    if (path === '/api/cron/printrove-sync' && method === 'GET') {
+      return await route(handleCronPrintroveSync);
     }
 
     return false;
@@ -1273,6 +1989,8 @@ export async function handleApiRequest(req, res) {
       err instanceof MailNotConfiguredError ||
       err instanceof ShopifyConfigError ||
       err instanceof ShopifyRequestError ||
+      err instanceof PrintroveConfigError ||
+      err instanceof PrintroveApiError ||
       err?.name === 'AuthError' ||
       err?.name === 'DatabaseNotConfiguredError' ||
       err?.name === 'MailNotConfiguredError' ||
@@ -1280,7 +1998,9 @@ export async function handleApiRequest(req, res) {
       err?.name === 'RazorpayConfigError' ||
       err?.name === 'RazorpayRequestError' ||
       err?.name === 'ShopifyConfigError' ||
-      err?.name === 'ShopifyRequestError';
+      err?.name === 'ShopifyRequestError' ||
+      err?.name === 'PrintroveConfigError' ||
+      err?.name === 'PrintroveApiError';
 
     if (isKnown) {
       sendJson(res, status >= 400 && status < 600 ? status : 400, {

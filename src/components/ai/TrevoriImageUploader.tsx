@@ -17,6 +17,7 @@ export const TrevoriImageUploader: React.FC<TrevoriImageUploaderProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<any | null>(null);
   const [matchedProducts, setMatchedProducts] = useState<Product[]>([]);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const SAMPLE_MOODBOARDS = [
@@ -40,6 +41,7 @@ export const TrevoriImageUploader: React.FC<TrevoriImageUploaderProps> = ({
   const processImage = async (dataUrl: string) => {
     setSelectedImage(dataUrl);
     setIsAnalyzing(true);
+    setErrorMessage(null);
     setAnalysisResult(null);
 
     try {
@@ -47,8 +49,9 @@ export const TrevoriImageUploader: React.FC<TrevoriImageUploaderProps> = ({
       setAnalysisResult(result.analysis);
       setMatchedProducts(result.matchedProducts || []);
       onMatchesFound?.(result.matchedProducts || [], result.analysis);
-    } catch (err) {
+    } catch (err: any) {
       console.error('[Vision Search] Error:', err);
+      setErrorMessage(err?.message || 'Unable to inspect this image right now. Please retry.');
     } finally {
       setIsAnalyzing(false);
     }
@@ -184,6 +187,21 @@ export const TrevoriImageUploader: React.FC<TrevoriImageUploaderProps> = ({
           <p className="text-xs font-sans font-semibold text-[#0A172D]">
             Analyzing fashion aesthetics, colors & silhouette...
           </p>
+        </div>
+      )}
+
+      {errorMessage && !isAnalyzing && (
+        <div className="mt-4 p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-3">
+          <span>{errorMessage}</span>
+          {selectedImage && (
+            <button
+              type="button"
+              onClick={() => processImage(selectedImage)}
+              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 

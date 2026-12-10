@@ -46,6 +46,7 @@ export const DashboardPage: React.FC = () => {
   const {
     user,
     isLoggedIn,
+    isAuthLoading,
     login,
     logout,
     updateProfile,
@@ -151,25 +152,101 @@ export const DashboardPage: React.FC = () => {
   // Wishlisted product objects
   const wishlistedProducts = products.filter((p) => wishlist.includes(p.id));
 
-  interface OrderItem {
-    name: string;
-    size: string;
-    color: string;
-    priceINR: number;
-    image: string;
-  }
-  interface Order {
+  // Real Customer Orders fetched from Postgres + synced with Printrove
+  const [orders, setOrders] = useState<Array<{
     id: string;
     date: string;
     totalINR: number;
     status: string;
     carrier: string;
     trackingNumber: string;
+    trackingUrl?: string | null;
+    printroveOrderNumber?: string | null;
+    printroveStatus?: string | null;
     estimatedDelivery: string;
     currentStep: number;
-    items: OrderItem[];
-  }
-  const orders: Order[] = [];
+    shippingAddress?: string;
+    trackingEvents?: Array<{ scanned_at?: string; status?: string; detail?: string; location?: string; milestone?: string }>;
+    items: Array<{
+      name: string;
+      size: string;
+      color: string;
+      quantity?: number;
+      priceINR: number;
+      image: string;
+    }>;
+  }>>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+
+  const loadMyOrders = async () => {
+    if (!isLoggedIn) return;
+    setOrdersLoading(true);
+    try {
+      const apiOrders = await authApi.myOrders();
+      const mapped = apiOrders.map((o) => {
+        const s = String(o.status || 'paid').toLowerCase();
+        const step =
+          s === 'delivered'
+            ? 4
+            : s === 'dispatched' || s === 'in_transit' || s === 'out_for_delivery'
+            ? 3
+            : s === 'processing' || s === 'quality_check'
+            ? 2
+            : 1;
+        const statusLabelMap: Record<string, string> = {
+          pending: 'Awaiting Payment',
+          paid: 'Order Confirmed',
+          processing: 'In Production',
+          quality_check: 'Quality Check',
+          dispatched: 'Dispatched',
+          in_transit: 'In Transit',
+          out_for_delivery: 'Out for Delivery',
+          delivered: 'Delivered',
+          cancelled: 'Cancelled',
+        };
+        return {
+          id: o.id,
+          date: new Date(o.createdAt).toLocaleDateString('en-IN', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+          }),
+          totalINR: o.totalINR,
+          status: statusLabelMap[s] || o.status,
+          carrier: o.printroveCourier || (o.printroveOrderNumber ? 'Printrove Logistics' : 'Trevori Dispatch'),
+          trackingNumber: o.trackingNumber || 'Pending AWB assignment',
+          trackingUrl: o.printroveTrackingUrl,
+          printroveOrderNumber: o.printroveOrderNumber,
+          printroveStatus: o.printroveStatus,
+          estimatedDelivery: s === 'delivered' ? 'Delivered' : '3–5 business days from dispatch',
+          currentStep: step,
+          shippingAddress: o.shippingAddress,
+          trackingEvents: o.printroveTrackingEvents || [],
+          items: (o.items || []).map((item) => ({
+            name: item.name,
+            size: item.size,
+            color: item.color,
+            quantity: item.quantity,
+            priceINR: item.unitPriceINR,
+            image: item.image || '/images/products/black.png',
+          })),
+        };
+      });
+      setOrders(mapped);
+    } catch (err) {
+      console.warn('[Dashboard] Failed loading customer orders:', err);
+    } finally {
+      setOrdersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isLoggedIn) {
+      loadMyOrders();
+    } else {
+      setOrders([]);
+    }
+  }, [isLoggedIn]);
 
   const handleCopyCode = (code: string) => {
     navigator.clipboard.writeText(code);
@@ -295,6 +372,16 @@ export const DashboardPage: React.FC = () => {
       setSecurityError(err?.message || 'Could not update your password. Please try again.');
     }
   };
+
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-[80vh] flex items-center justify-center px-4 bg-[#F4F1EA] text-[#171717] font-sans py-16">
+        <div className="text-xs uppercase tracking-[0.25em] text-[#706B64]">
+          Restoring your Atelier session...
+        </div>
+      </div>
+    );
+  }
 
   // If not logged in, show elegant login prompt
   if (!isLoggedIn || !user) {
@@ -718,19 +805,33 @@ export const DashboardPage: React.FC = () => {
             {/* TAB 3: ORDER TRACKING */}
             {activeTab === 'orders' && (
               <div className="space-y-6 animate-fade-in-subtle">
-                <div className="bg-[#FFFFFF] border border-[#DDD8CE] p-6 sm:p-8">
-                  <h2 className="font-serif text-2xl text-[#171717] mb-1">Order Tracking & History</h2>
-                  <p className="text-xs text-[#706B64] font-light">
-                    Real-time status updates powered directly by Shopify Storefront API and courier webhooks.
-                  </p>
+                <div className="bg-[#FFFFFF] border border-[#DDD8CE] p-6 sm:p-8 flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="font-serif text-2xl text-[#171717] mb-1">Order Tracking &amp; History</h2>
+                    <p className="text-xs text-[#706B64] font-light">
+                      Live production milestones and courier tracking synchronized automatically.
+                    </p>
+                  </div>
+                  <button
+                    onClick={loadMyOrders}
+                    disabled={ordersLoading}
+                    className="px-3.5 py-2 border border-[#DDD8CE] hover:border-[#171717] text-[10px] uppercase tracking-wider font-semibold text-[#171717] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${ordersLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
                 </div>
 
-                {orders.length === 0 ? (
+                {ordersLoading && orders.length === 0 ? (
+                  <div className="bg-[#FFFFFF] border border-[#DDD8CE] p-12 text-center text-xs text-[#706B64]">
+                    Loading your orders…
+                  </div>
+                ) : orders.length === 0 ? (
                   <div className="bg-[#FFFFFF] border border-[#DDD8CE] p-12 sm:p-16 text-center space-y-3">
                     <Package className="w-10 h-10 text-[#706B64] mx-auto opacity-60" />
                     <p className="font-serif text-2xl text-[#171717]">No active orders found.</p>
                     <p className="text-xs text-[#706B64] max-w-md mx-auto font-light leading-relaxed">
-                      Orders have been cleared from the database pending Shopify storefront integration and catalog upload. When an order is completed, live Blue Dart tracking milestones and PDF invoices will appear here.
+                      When you complete an order, live production status, Printrove dispatch milestones, and courier tracking links will appear here.
                     </p>
                     <div className="pt-3">
                       <Link
@@ -747,14 +848,36 @@ export const DashboardPage: React.FC = () => {
                     {/* Header */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DDD8CE]">
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-mono text-sm font-bold text-[#171717]">{order.id}</span>
                           <span className="text-xs text-[#DDD8CE]">&bull;</span>
                           <span className="text-xs text-[#706B64]">{order.date}</span>
+                          {order.printroveOrderNumber && (
+                            <span className="px-2 py-0.5 bg-[#F4F1EA] border border-[#DDD8CE] font-mono text-[10px] text-[#706B64]">
+                              Printrove #{order.printroveOrderNumber}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[11px] text-[#706B64] mt-0.5">
-                          Carrier: <strong className="text-[#171717]">{order.carrier}</strong> &bull; Tracking ID: {order.trackingNumber}
+                        <div className="text-[11px] text-[#706B64] mt-1 flex items-center gap-2 flex-wrap">
+                          <span>
+                            Carrier: <strong className="text-[#171717]">{order.carrier}</strong> &bull; Tracking ID: {order.trackingNumber}
+                          </span>
+                          {order.trackingUrl && (
+                            <a
+                              href={order.trackingUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[#171717] underline font-medium"
+                            >
+                              Track Shipment <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
                         </div>
+                        {order.shippingAddress && (
+                          <div className="text-[10px] text-[#8C867D] mt-0.5">
+                            Ship to: {order.shippingAddress}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-3">
@@ -779,7 +902,7 @@ export const DashboardPage: React.FC = () => {
                     {/* Progress Stepper */}
                     <div className="py-2">
                       <div className="grid grid-cols-4 gap-2 text-center text-xs">
-                        {['Confirmed', 'Sourced & Cut', 'In Transit', 'Delivered'].map((step, idx) => {
+                        {['Confirmed', 'In Production', 'In Transit', 'Delivered'].map((step, idx) => {
                           const isDone = idx + 1 <= order.currentStep;
                           const isCurrent = idx + 1 === order.currentStep;
                           return (
@@ -807,6 +930,22 @@ export const DashboardPage: React.FC = () => {
                         />
                       </div>
                     </div>
+
+                    {order.trackingEvents && order.trackingEvents.length > 0 && (
+                      <div className="p-3 bg-[#FAF8F5] border border-[#DDD8CE] space-y-1.5">
+                        <span className="text-[10px] uppercase tracking-widest text-[#706B64] font-semibold block">
+                          Courier Tracking Scans
+                        </span>
+                        {order.trackingEvents.slice(-3).reverse().map((ev, i) => (
+                          <div key={i} className="text-[11px] flex items-center justify-between gap-2 text-[#171717]">
+                            <span>{ev.detail || ev.status} {ev.location ? `· ${ev.location}` : ''}</span>
+                            <span className="text-[10px] text-[#706B64] font-mono">
+                              {ev.scanned_at ? new Date(ev.scanned_at).toLocaleDateString('en-IN') : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Items in this order */}
                     <div className="space-y-3 pt-2">

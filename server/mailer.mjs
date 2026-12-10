@@ -99,7 +99,9 @@ function buildOtpEmailContent({ recipientName, toEmail, otp, expiresMinutes }) {
   const displayName = escapeHtml(recipientName || 'Atelier Member');
   const safeEmail = escapeHtml(toEmail);
   const safeOtp = escapeHtml(otp);
-  const subject = `TREVORI Atelier — Your Password Reset OTP (${otp})`;
+  // Deliberately excludes the OTP so the code never appears in push/lock-screen
+  // notification previews. The code lives only in the body.
+  const subject = 'TREVORI Atelier — Reset your password';
 
   const text = [
     `Hello ${recipientName || 'Atelier Member'},`,

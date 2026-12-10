@@ -4,8 +4,9 @@ import { TrevoriOutfitGenerator } from './TrevoriOutfitGenerator';
 import { TrevoriSizeAssistant } from './TrevoriSizeAssistant';
 import { TrevoriImageUploader } from './TrevoriImageUploader';
 import { TrevoriProductCard } from './TrevoriProductCard';
+import { TrevoriBrandAvatar } from './TrevoriBrandAvatar';
 import { useShop } from '../../context/ShopContext';
-import { Product } from '../../types';
+import { useAIStylist } from '../../context/AIStylistContext';
 import {
   Sparkles,
   MessageSquare,
@@ -13,7 +14,6 @@ import {
   Ruler,
   Camera,
   ArrowRight,
-  ShieldCheck,
   CheckCircle2,
   Zap,
 } from 'lucide-react';
@@ -21,45 +21,45 @@ import { Link } from 'react-router-dom';
 
 export const TrevoriAIStylist: React.FC = () => {
   const { products } = useShop();
+  const { sendMessage } = useAIStylist();
   const [activeTab, setActiveTab] = useState<'chat' | 'outfit' | 'size' | 'vision'>('chat');
-  const [selectedInitialPrompt, setSelectedInitialPrompt] = useState<string>('');
 
   const PROMPT_SUGGESTIONS = [
     {
-      title: 'College Fest Look',
-      desc: 'Suggest a high-street outfit under ₹2,500',
-      prompt: 'Suggest an outfit for a college party under ₹2,500.',
+      title: 'College Party Look',
+      desc: 'Start a guided occasion + style chat',
+      prompt: 'I need an outfit for a college party.',
       icon: '🎉',
     },
     {
-      title: 'Classic Black Tees',
-      desc: 'Boxy drop-shoulder shirts & tees',
-      prompt: 'Find oversized black T-shirts with relaxed fabric.',
-      icon: '👕',
-    },
-    {
-      title: 'Latest Atelier Drops',
-      desc: 'Explore new collection designs',
-      prompt: 'Show me the latest new drops in the store.',
+      title: 'Outfit Under ₹3,000',
+      desc: 'Build a customizable look within budget',
+      prompt: 'Create a complete outfit under ₹3,000.',
       icon: '✨',
     },
     {
-      title: 'Utility Cargo Pants',
-      desc: 'Relaxed pleated twill under ₹1,500',
-      prompt: 'Find cargo pants under ₹1,500.',
-      icon: '👖',
+      title: 'Black Oversized Tees',
+      desc: 'Search live catalog items in black',
+      prompt: 'Find oversized black T-shirts',
+      icon: '👕',
     },
     {
-      title: 'Order Status & Tracking',
-      desc: 'Check delivery for recent order',
+      title: 'Shop Under ₹1,000',
+      desc: 'Browse the best pieces under ₹1,000',
+      prompt: 'Shop under ₹1,000',
+      icon: '🏷️',
+    },
+    {
+      title: 'Precision Fit Advisor',
+      desc: 'Calculate exact size for a 40" chest',
       prompt: 'What size should I wear for a 40" chest?',
-      icon: '📦',
+      icon: '📏',
     },
   ];
 
   const handleLaunchPrompt = (prompt: string) => {
-    setSelectedInitialPrompt(prompt);
     setActiveTab('chat');
+    sendMessage(prompt);
   };
 
   return (
@@ -67,9 +67,9 @@ export const TrevoriAIStylist: React.FC = () => {
       {/* 1. HERO INTRO BANNER */}
       <section className="relative bg-[#171717] text-white py-14 sm:py-20 px-4 sm:px-8 border-b border-[#DDD8CE]/30 overflow-hidden">
         <div className="max-w-6xl mx-auto relative z-10 text-center">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-white/10 border border-white/20 text-[#B9AA96] text-xs font-medium uppercase tracking-[0.2em] mb-4">
-            <Sparkles className="w-3.5 h-3.5 text-[#B9AA96]" />
-            <span>Trevori Atelier AI Concierge</span>
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-white/10 border border-white/20 text-[#93C5FD] text-xs font-medium uppercase tracking-[0.2em] mb-4 rounded-full">
+            <TrevoriBrandAvatar size="sm" />
+            <span>Trevori Style AI</span>
           </div>
 
           <h1 className="font-serif text-3xl sm:text-5xl md:text-6xl font-normal tracking-tight text-white mb-4 leading-tight">
@@ -137,9 +137,9 @@ export const TrevoriAIStylist: React.FC = () => {
         {/* Tab 1: AI Chat View */}
         {activeTab === 'chat' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Left Column: Interactive Chat Interface (7 cols) */}
-            <div className="lg:col-span-8 h-[700px] flex flex-col">
-              <TrevoriAIChat initialMessage={selectedInitialPrompt} />
+            {/* Left Column: Interactive Chat Interface (8 cols) */}
+            <div className="lg:col-span-8 h-[680px] flex flex-col rounded-2xl overflow-hidden border border-[#DDD8CE] shadow-sm bg-[#FBF9F5]">
+              <TrevoriAIChat showInlineResetBar={true} />
             </div>
 
             {/* Right Column: Suggested Inquiries & Quick Shopping Shortcuts (4 cols) */}

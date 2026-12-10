@@ -23,11 +23,30 @@ export interface AuthUser {
 
 export interface AdminOrderItem {
   productId: string;
+  selectedVariantId?: string;
+  templateVariantId?: number;
+  sku?: string;
+  source?: string;
+  image?: string;
   name: string;
   size: string;
   color: string;
   quantity: number;
   unitPriceINR: number;
+}
+
+export interface PrintroveTrackingEvent {
+  scanned_at?: string;
+  status?: string;
+  detail?: string;
+  location?: string;
+  milestone?: string;
+}
+
+export interface PrintroveTimelineEvent {
+  event?: string;
+  description?: string;
+  timestamp?: string;
 }
 
 export interface AdminOrder {
@@ -47,10 +66,84 @@ export interface AdminOrder {
   status: string;
   trackingNumber: string;
   shippingAddress: string;
+  shippingDetails?: Record<string, string>;
   adminNotes: string;
+  printroveOrderId?: number | null;
+  printroveOrderNumber?: string | null;
+  printroveReferenceNumber?: string | null;
+  printroveStatus?: string | null;
+  printroveSubmissionStatus?: string;
+  printroveCourier?: string | null;
+  printroveTrackingUrl?: string | null;
+  printroveTrackingEvents?: PrintroveTrackingEvent[];
+  printroveTimeline?: PrintroveTimelineEvent[];
+  printroveErrorCode?: string | null;
+  printroveLastError?: string | null;
+  printroveSubmittedAt?: string | null;
+  printroveSyncedAt?: string | null;
+  shopifyOrderId?: string | null;
+  shopifyOrderName?: string | null;
+  shopifySyncStatus?: string | null;
   createdAt: string;
   updatedAt: string;
   paidAt: string | null;
+}
+
+export interface PrintroveOverview {
+  configured: boolean;
+  connected: boolean;
+  merchantId?: string | null;
+  tokenExpiresAt?: string | null;
+  hasRefreshToken?: boolean;
+  webhookConfigured?: boolean;
+  shopifyAdminConfigured?: boolean;
+  health?: any;
+  profile?: {
+    company_name?: string;
+    store_name?: string | null;
+    plan_type?: string;
+    cod_enabled?: boolean;
+    default_print_technique?: string | null;
+  } | null;
+  credits?: {
+    balance?: string;
+    currency?: string;
+    account_type?: string;
+    credit_limit?: string;
+  } | null;
+  stores?: Array<{
+    id: number;
+    platform: string;
+    name: string;
+    url: string;
+    connection_status: string;
+    can_push: boolean;
+  }>;
+  lastProductSync?: {
+    status: string;
+    syncedAt: string;
+    error?: string | null;
+    summary?: {
+      productsCount?: number;
+      publishedCount?: number;
+      newProductsCount?: number;
+      updatedProductsCount?: number;
+      unavailableProductsCount?: number;
+      archivedProductsCount?: number;
+    };
+  } | null;
+  lastSuccessfulProductSyncAt?: string | null;
+  pushJobs?: any[];
+  fulfillmentCounts?: Record<string, number>;
+  recentLogs?: Array<{
+    id: string;
+    sync_type: string;
+    status: string;
+    summary: any;
+    error_message: string | null;
+    created_at: string;
+  }>;
+  error?: string;
 }
 
 export interface AdminStats {
@@ -207,6 +300,12 @@ export const authApi = {
     });
   },
 
+  async myOrders(query = ''): Promise<AdminOrder[]> {
+    const suffix = query ? `?q=${encodeURIComponent(query)}` : '';
+    const data = await request<{ orders: AdminOrder[] }>(`/api/orders${suffix}`);
+    return data.orders;
+  },
+
   /* -------------------------------- Admin ------------------------------ */
 
   async adminMe(): Promise<{ email: string } | null> {
@@ -265,6 +364,35 @@ export const authApi = {
   async adminDesigns(): Promise<any[]> {
     const data = await request<{ designs: any[] }>('/api/admin/designs');
     return data.designs;
+  },
+
+  async adminPrintroveStatus(): Promise<PrintroveOverview> {
+    return request('/api/printrove/status');
+  },
+
+  async adminPrintroveSyncShopify(): Promise<any> {
+    return request('/api/printrove/sync-shopify', { method: 'POST' });
+  },
+
+  async adminSubmitOrderToPrintrove(id: string): Promise<{ submitted?: boolean; error?: string; errorCode?: string; order?: AdminOrder | null }> {
+    const response = await fetch(`/api/admin/orders/${encodeURIComponent(id)}/printrove-submit`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok && !data.order) {
+      throw new ApiError(data?.error || 'Printrove submission failed.', response.status, data?.errorCode);
+    }
+    return data;
+  },
+
+  async adminSyncOrderPrintrove(id: string): Promise<AdminOrder> {
+    const data = await request<{ ok: boolean; order: AdminOrder }>(
+      `/api/admin/orders/${encodeURIComponent(id)}/printrove-sync`,
+      { method: 'POST' }
+    );
+    return data.order;
   },
 
   async adminBackups(): Promise<BackupSummary[]> {

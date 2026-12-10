@@ -140,8 +140,9 @@ export function searchCatalogue(params: {
 }
 
 /**
- * AI Complete Outfit Generator
- * Computes top + bottom + footwear/accessory strictly respecting budget and occasion
+ * Computes coordinated outfit from live catalog inventory.
+ * Used by Outfit Architect tool and local unit suite, with strict budget enforcement
+ * and replaceable item slots.
  */
 export function generateCuratedOutfit(params: {
   occasion: string;
@@ -152,114 +153,105 @@ export function generateCuratedOutfit(params: {
   const occasion = params.occasion.toLowerCase();
   const maxBudget = params.budget || 3000;
   const gender = params.gender || 'Unisex';
-  const catalog = getAICatalog();
+  const catalog = getAICatalog().filter(
+    (p) =>
+      p.inStock !== false &&
+      (gender === 'Unisex' || p.gender === 'Unisex' || p.gender.toLowerCase() === gender.toLowerCase())
+  );
 
   if (catalog.length === 0) {
     return {
       id: `OUTFIT-${Date.now()}`,
-      title: 'Atelier Drops Incoming',
+      title: 'No Live Inventory Loaded',
       occasion: params.occasion,
+      budgetINR: maxBudget,
+      withinBudget: false,
       totalCostINR: 0,
-      description: 'New designs are being added to the catalog from Shopify.',
-      styleAdvice: 'Stay tuned for upcoming collection releases.',
+      description: 'Connect active Shopify or Printrove inventory to curate an outfit from live items.',
+      styleAdvice: 'Check product availability on Shopify or Printrove and try again.',
       products: [],
+      slots: [],
     };
   }
 
-  // 1. Traditional Occasion (Wedding, Sangeet, Festive)
-  if (
-    occasion.includes('wedding') ||
-    occasion.includes('traditional') ||
-    occasion.includes('reception') ||
-    occasion.includes('diwali') ||
-    occasion.includes('sangeet') ||
-    occasion.includes('ethnic')
-  ) {
-    const traditionalWear = catalog.filter((p) => p.category === 'Traditional');
-    let mainPiece = traditionalWear.find((p) => p.priceINR <= maxBudget) || traditionalWear[0] || catalog[0];
+  const tops = catalog.filter((p) =>
+    ['Oversized Tees', 'T-Shirts', 'Hoodies', 'Sweatshirts', 'Traditional'].includes(p.category)
+  );
+  const bottoms = catalog.filter((p) => p.category === 'Pants');
+  const accents = catalog.filter((p) => ['Accessories', 'Footwear', 'Jackets'].includes(p.category));
 
-    const accessories = catalog.filter((p) => p.category === 'Accessories');
-    const matchedAcc = accessories[0];
+  const outfitItems: Product[] = [];
+  const used = new Set<string>();
+  let total = 0;
 
-    const outfitItems = [mainPiece].filter(Boolean);
-    if (matchedAcc && mainPiece.priceINR + matchedAcc.priceINR <= maxBudget * 1.15) {
-      outfitItems.push(matchedAcc);
+  const pickWithinBudget = (bucket: Product[], allowFirstOverBudget = false) => {
+    const candidates = bucket.filter((p) => !used.has(p.id));
+    if (!candidates.length) return null;
+    const within = candidates.filter((p) => p.priceINR <= maxBudget - total);
+    if (within.length) {
+      used.add(within[0].id);
+      total += within[0].priceINR;
+      return within[0];
     }
+    if (allowFirstOverBudget && outfitItems.length === 0) {
+      const cheapest = [...candidates].sort((a, b) => a.priceINR - b.priceINR)[0];
+      used.add(cheapest.id);
+      total += cheapest.priceINR;
+      return cheapest;
+    }
+    return null;
+  };
 
-    const total = outfitItems.reduce((sum, item) => sum + item.priceINR, 0);
+  const mainPiece = pickWithinBudget(tops.length ? tops : catalog, true);
+  if (mainPiece) outfitItems.push(mainPiece);
 
+  const bottomPiece = pickWithinBudget(bottoms);
+  if (bottomPiece) outfitItems.push(bottomPiece);
+
+  const accentPiece = pickWithinBudget(accents);
+  if (accentPiece) outfitItems.push(accentPiece);
+
+  if (outfitItems.length === 1) {
+    const companion = pickWithinBudget(catalog);
+    if (companion) outfitItems.push(companion);
+  }
+
+  const withinBudget = total <= maxBudget;
+  const slots = outfitItems.map((item) => {
+    const slotName = item.category === 'Pants' ? 'Bottom' : item.category === 'Accessories' ? 'Accent' : 'Top';
     return {
-      id: `OUTFIT-TRAD-${Date.now()}`,
-      title: `Curated Heritage Ensemble`,
-      occasion: 'Royal Wedding & Traditional Celebration',
-      totalCostINR: total,
-      description: `Engineered for ceremonial poise, blending craftsmanship with architectural silhouettes.`,
-      styleAdvice: `Pair with clean footwear and warm amber notes.`,
-      products: outfitItems,
+      slot: slotName,
+      product: item,
+      reason: `Selected for ${params.occasion}`,
+      selectedSize: item.sizes[0] || 'M',
+      selectedColor: item.colors[0]?.name || 'Default',
+      alternatives: catalog.filter((c) => c.id !== item.id).slice(0, 4),
     };
-  }
-
-  // 2. College Party / Fest / Casual Streetwear under budget
-  const tops = catalog.filter(
-    (p) =>
-      (p.category === 'Oversized Tees' || p.category === 'T-Shirts' || p.category === 'Hoodies') &&
-      p.priceINR <= maxBudget * 0.65
-  );
-
-  const bottoms = catalog.filter(
-    (p) => p.category === 'Pants' && p.priceINR <= maxBudget * 0.65
-  );
-
-  const accents = catalog.filter(
-    (p) => p.category === 'Accessories' || p.category === 'Footwear'
-  );
-
-  let selectedTop = tops[0] || catalog[0];
-  let selectedBottom = bottoms[0] || catalog[1] || catalog[0];
-  let selectedAccent = accents[0];
-
-  let outfitItems: Product[] = [];
-  if (selectedTop && selectedBottom) {
-    if (selectedTop.priceINR + selectedBottom.priceINR <= maxBudget) {
-      outfitItems = [selectedTop, selectedBottom];
-      if (
-        selectedAccent &&
-        selectedTop.priceINR + selectedBottom.priceINR + selectedAccent.priceINR <= maxBudget
-      ) {
-        outfitItems.push(selectedAccent);
-      }
-    } else {
-      const affordableTop = tops.find((t) => t.priceINR <= 1000) || tops[0] || selectedTop;
-      const affordableBottom = bottoms.find((b) => b.priceINR <= 1500) || bottoms[0] || selectedBottom;
-      outfitItems = [affordableTop, affordableBottom];
-    }
-  } else if (selectedTop) {
-    outfitItems = [selectedTop];
-  }
-
-  // Deduplicate by ID
-  outfitItems = Array.from(new Set(outfitItems.map(i => i.id)))
-    .map(id => outfitItems.find(i => i.id === id)!)
-    .filter(Boolean);
-
-  const total = outfitItems.reduce((sum, item) => sum + item.priceINR, 0);
+  });
 
   const title = occasion.includes('college')
-    ? 'High-Street Boxy Fest Look'
+    ? 'High-Street Fest Look'
     : occasion.includes('date')
-    ? 'Effortless Tailored Date-Night Fit'
+    ? 'Tailored Date-Night Fit'
+    : occasion.includes('wedding')
+    ? 'Curated Heritage Ensemble'
     : occasion.includes('summer')
-    ? 'Airflow Combed Cotton Summer Ensemble'
-    : 'Architectural Streetwear Drop';
+    ? 'Relaxed Summer Ensemble'
+    : 'Trevori Curated Look';
 
   return {
     id: `OUTFIT-${Date.now()}`,
     title,
     occasion: params.occasion,
+    budgetINR: maxBudget,
+    withinBudget,
     totalCostINR: total,
-    description: `A cohesive ${total <= maxBudget ? 'budget-optimized' : 'curated'} look balancing heavy drape with sharp streetwear proportions.`,
-    styleAdvice: `Leave the tee untucked over the relaxed pleated pants to emphasize the dropped-shoulder silhouette. Accent with minimalist silver jewellery.`,
+    description: withinBudget
+      ? `Curated ${outfitItems.length}-piece look within your ₹${maxBudget.toLocaleString('en-IN')} target.`
+      : `Closest live option (₹${total.toLocaleString('en-IN')} vs ₹${maxBudget.toLocaleString('en-IN')} target). Remove or swap an item to adjust.`,
+    styleAdvice: `Balance proportions between layers and customize any item slot directly.`,
     products: outfitItems,
+    slots,
   };
 }
 
@@ -337,23 +329,10 @@ export function calculateClothingSize(params: {
  */
 export async function processStylistQuery(
   userQuery: string,
-  history: AIMessage[] = [],
-  apiKey?: string
+  _history: AIMessage[] = []
 ): Promise<AIResponsePayload> {
   const cleanQuery = userQuery.trim();
   const q = cleanQuery.toLowerCase();
-
-  // If a server-side OpenAI key is provided, try OpenAI with function calling first
-  if (apiKey && apiKey.startsWith('sk-')) {
-    try {
-      const openAiResult = await callOpenAIWithTools(cleanQuery, history, apiKey);
-      if (openAiResult) {
-        return { ...openAiResult, usedOpenAI: true };
-      }
-    } catch (err) {
-      console.warn('[Trevori AI] OpenAI call failed or throttled, using local engine fallback:', err);
-    }
-  }
 
   // --- LOCAL TREVORI FASHION INTELLIGENCE ENGINE (Deterministic, Instant, 100% Accurate) ---
 
@@ -859,198 +838,8 @@ export async function processStylistQuery(
 /**
  * OpenAI GPT Function-Calling integration for when an API Key is available
  */
-async function callOpenAIWithTools(
-  userQuery: string,
-  history: AIMessage[],
-  apiKey: string
-): Promise<AIResponsePayload | null> {
-  const systemPrompt = `You are TREVORI AI, the signature personal fashion stylist for the luxury Indian e-commerce brand TREVORI.
-Brand Philosophy: High-fashion minimal aesthetics, premium combed cotton, architectural drop-shoulder streetwear and bespoke royal Indian traditional couture.
-Tone: Sophisticated, knowledgeable, personal, concise, and helpful. Never sound robotic or generic.
-Strict Rules:
-1. Always recommend ACTUAL products from the Trevori catalogue. Never invent fake prices, garments or stock counts.
-2. Trevori products are priced in Indian Rupees (₹).
-3. If the customer asks for outfit styling, recommend complete looks (top, bottom, accessories) respecting their budget.
-4. If the customer asks for size recommendations, consider their measurements and explain Trevori's drop-shoulder proportions.
-5. Provide helpful, stylish fashion guidance.`;
-
-  const messages = [
-    { role: 'system', content: systemPrompt },
-    ...history.slice(-6).map((m) => ({
-      role: m.role,
-      content: m.content,
-    })),
-    { role: 'user', content: userQuery },
-  ];
-
-  const tools = [
-    {
-      type: 'function',
-      function: {
-        name: 'search_catalogue',
-        description: 'Search real Trevori apparel products by query, category, maxPrice, color, occasion or gender.',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: 'Search keywords like oversized, white shirt, denim' },
-            category: { type: 'string', enum: ['Oversized Tees', 'T-Shirts', 'Sweatshirts', 'Hoodies', 'Pants', 'Traditional', 'Accessories', 'Footwear', 'All'] },
-            maxPrice: { type: 'number', description: 'Maximum price in INR' },
-            color: { type: 'string', description: 'Color name like black, navy, beige' },
-            occasion: { type: 'string', description: 'Occasion like college, date, party, wedding' },
-            gender: { type: 'string', enum: ['Men', 'Women', 'Unisex'] },
-          },
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'generate_outfit',
-        description: 'Generate a complete occasion-specific outfit within a target budget.',
-        parameters: {
-          type: 'object',
-          properties: {
-            occasion: { type: 'string', description: 'Event or vibe (e.g. college party, wedding, date)' },
-            budget: { type: 'number', description: 'Maximum total outfit cost in INR' },
-            gender: { type: 'string', enum: ['Men', 'Women', 'Unisex'] },
-          },
-          required: ['occasion'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'calculate_size',
-        description: 'Compute precise clothing size based on height, weight, chest or waist.',
-        parameters: {
-          type: 'object',
-          properties: {
-            heightCm: { type: 'number' },
-            weightKg: { type: 'number' },
-            chestInches: { type: 'number' },
-            waistInches: { type: 'number' },
-            category: { type: 'string' },
-            fitPreference: { type: 'string', enum: ['oversized', 'regular', 'slim'] },
-          },
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'track_order',
-        description: 'Retrieve real-time tracking information for a customer order by Order ID or email.',
-        parameters: {
-          type: 'object',
-          properties: {
-            orderIdOrEmail: { type: 'string', description: 'Order ID like TRV-89421 or customer email' },
-          },
-          required: ['orderIdOrEmail'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'get_brand_policy',
-        description: 'Fetch official Trevori policies regarding shipping, returns, refunds, payment, or fabric care.',
-        parameters: {
-          type: 'object',
-          properties: {
-            topic: { type: 'string', enum: ['shipping', 'returns', 'refunds', 'payments', 'fabric'] },
-          },
-          required: ['topic'],
-        },
-      },
-    },
-  ];
-
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      messages,
-      tools,
-      tool_choice: 'auto',
-      temperature: 0.7,
-      max_tokens: 600,
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`OpenAI HTTP ${response.status}: ${response.statusText}`);
-  }
-
-  const data = await response.json();
-  const choice = data.choices?.[0];
-  if (!choice) return null;
-
-  const toolCalls = choice.message?.tool_calls;
-
-  let products: Product[] | undefined;
-  let outfit: AIOutfitRecommendation | undefined;
-  let sizeResult: AISizeResult | undefined;
-  let orderStatus: AIOrderStatus | undefined;
-
-  if (toolCalls && toolCalls.length > 0) {
-    for (const tc of toolCalls) {
-      const fnName = tc.function.name;
-      const fnArgs = JSON.parse(tc.function.arguments || '{}');
-
-      if (fnName === 'search_catalogue') {
-        products = searchCatalogue(fnArgs);
-      } else if (fnName === 'generate_outfit') {
-        outfit = generateCuratedOutfit(fnArgs);
-        products = outfit.products;
-      } else if (fnName === 'calculate_size') {
-        sizeResult = calculateClothingSize(fnArgs);
-      } else if (fnName === 'track_order') {
-        const found = findOrderByIdOrEmail(fnArgs.orderIdOrEmail);
-        if (found) orderStatus = found;
-      } else if (fnName === 'get_brand_policy') {
-        const policy = findPolicy(fnArgs.topic);
-        if (policy) {
-          return {
-            message: `### ${policy.title}\n\n${policy.summary}\n\n` + policy.details.map((d) => `• ${d}`).join('\n'),
-            suggestedActions: ['Explore Bestsellers', 'Size Assistance', 'Track an Order'],
-          };
-        }
-      }
-    }
-  }
-
-  const assistantText = choice.message?.content ||
-    (outfit ? `I have styled the **${outfit.title}** for your ${outfit.occasion}:` :
-     products && products.length > 0 ? `Here are the matching Trevori items from our catalogue:` :
-     sizeResult ? `Based on your measurements, I recommend size **${sizeResult.recommendedSize}**.` :
-     `How else can I style your wardrobe today?`);
-
-  return {
-    message: assistantText,
-    products,
-    outfit,
-    sizeResult,
-    orderStatus,
-    suggestedActions: [
-      'Style an Outfit',
-      'Check Available Sizes',
-      'View Fabric & GSM Specs',
-    ],
-  };
-}
-
-/**
- * Image-Based Fashion Search & Analysis
- * Analyzes uploaded fashion photo and finds matching Trevori garments
- */
 export async function analyzeFashionImage(
-  imageDataUrl: string,
-  apiKey?: string
+  _imageDataUrl: string
 ): Promise<{
   analysis: {
     category: string;
@@ -1060,63 +849,6 @@ export async function analyzeFashionImage(
   };
   matchedProducts: Product[];
 }> {
-  // If OpenAI key with vision is available
-  if (apiKey && apiKey.startsWith('sk-')) {
-    try {
-      const visionResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: 'Analyze this fashion image. Identify: 1) Garment category (T-shirt, hoodie, cargo pants, jacket, traditional), 2) Dominant colors, 3) Fashion vibe (streetwear, minimalist, luxury, festive), 4) Brief styling suggestion. Format response as JSON with keys: category, colors, vibe, stylingTip.',
-                },
-                {
-                  type: 'image_url',
-                  image_url: { url: imageDataUrl },
-                },
-              ],
-            },
-          ],
-          response_format: { type: 'json_object' },
-          max_tokens: 300,
-        }),
-      });
-
-      if (visionResponse.ok) {
-        const data = await visionResponse.json();
-        const parsed = JSON.parse(data.choices[0].message.content);
-        const matched = searchCatalogue({
-          query: parsed.category || '',
-          color: parsed.colors?.[0] || '',
-          limit: 3,
-        });
-
-        return {
-          analysis: {
-            category: parsed.category || 'High-Street Silhouette',
-            dominantColors: parsed.colors || ['Obsidian Black', 'Monochrome'],
-            vibe: parsed.vibe || 'Modern Streetwear Drape',
-            stylingTips: parsed.stylingTip || 'Pair with heavy drop-shoulder layers and clean sneakers.',
-          },
-          matchedProducts: matched.length > 0 ? matched : searchCatalogue({ limit: 3 }),
-        };
-      }
-    } catch (e) {
-      console.warn('[Vision API] OpenAI vision fallback:', e);
-    }
-  }
-
-  // Built-in intelligent visual matcher fallback
-  // Matches based on sample inspiration categories
   const matched = searchCatalogue({
     category: 'Oversized Tees',
     color: 'black',
@@ -1128,7 +860,7 @@ export async function analyzeFashionImage(
       category: 'Drop-Shoulder Boxy Silhouette',
       dominantColors: ['Obsidian Black', 'Mineral Charcoal', 'Ash Grey'],
       vibe: 'Modern Streetwear & Relaxed Cuts',
-      stylingTips: 'The inspiration features clean dropped shoulders and comfortable drape. Our 100% Combed Cotton oversized tee provides this exact relaxed form.',
+      stylingTips: 'Pair relaxed structured silhouettes with clean neutral layering for balanced proportions.',
     },
     matchedProducts: matched.length > 0 ? matched : getAICatalog().slice(0, 3),
   };

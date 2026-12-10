@@ -1,84 +1,209 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useAIStylist } from '../../context/AIStylistContext';
 import { TrevoriAIChat } from './TrevoriAIChat';
-import { X, Minimize2, Maximize2, MessageSquare } from 'lucide-react';
+import { TrevoriBrandAvatar } from './TrevoriBrandAvatar';
+import { X, Minimize2, Maximize2, Minus, RotateCcw } from 'lucide-react';
 
 export const TrevoriAIWidget: React.FC = () => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
+  const {
+    isOpen,
+    isExpanded,
+    toggleWidget,
+    minimizeWidget,
+    closeWidget,
+    toggleExpand,
+    resetConversation,
+    preferences,
+  } = useAIStylist();
 
-  const toggleOpen = () => {
-    setIsOpen(!isOpen);
-  };
+  const [mobileViewport, setMobileViewport] = useState<{ height: number; offsetTop: number } | null>(null);
+  const [isMobileScreen, setIsMobileScreen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+  const [wardrobeShowcaseVisible, setWardrobeShowcaseVisible] = useState(false);
+
+  // Keep the floating launcher out of the immersive wardrobe viewport.
+  useEffect(() => {
+    const wardrobe = document.getElementById('wardrobe');
+    if (!wardrobe || !('IntersectionObserver' in window)) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => setWardrobeShowcaseVisible(entry.isIntersecting && entry.intersectionRatio >= 0.1),
+      { threshold: [0, 0.1] }
+    );
+    observer.observe(wardrobe);
+    return () => observer.disconnect();
+  }, []);
+
+  // Track responsive mobile breakpoint and VisualViewport height for mobile virtual keyboards
+  useEffect(() => {
+    const syncViewport = () => {
+      const mobile = window.innerWidth < 640;
+      setIsMobileScreen(mobile);
+      if (!mobile || !isOpen) {
+        setMobileViewport(null);
+        return;
+      }
+      const vv = window.visualViewport;
+      if (vv) {
+        setMobileViewport({
+          height: Math.round(vv.height),
+          offsetTop: Math.round(vv.offsetTop),
+        });
+      }
+    };
+
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    window.visualViewport?.addEventListener('scroll', syncViewport);
+
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.visualViewport?.removeEventListener('resize', syncViewport);
+      window.visualViewport?.removeEventListener('scroll', syncViewport);
+    };
+  }, [isOpen]);
+
+  // Prevent background body scroll when mobile fullscreen chat is open
+  useEffect(() => {
+    if (!isOpen || !isMobileScreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen, isMobileScreen]);
+
+  const activePrefCount = Object.values(preferences).filter((v) =>
+    Array.isArray(v) ? v.length > 0 : Boolean(v)
+  ).length;
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 select-none font-sans">
-      {/* Floating Chat Button: Minimalist Luxury in Black with Taupe Accent */}
-      {!isOpen && (
-        <button
-          type="button"
-          onClick={toggleOpen}
-          className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-[#171717] hover:bg-[#333333] text-white shadow-xl border border-[#DDD8CE] flex items-center justify-center hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer group"
-          aria-label="Open Trevori Concierge"
+    <div className="z-50 select-none font-sans">
+      {/* Floating Assistant Launcher */}
+      {!isOpen && !wardrobeShowcaseVisible && (
+        <div
+          className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] z-50 flex items-center gap-2.5"
         >
-          <MessageSquare className="w-5 h-5 text-white group-hover:text-[#B9AA96] transition-colors" />
-          <span className="absolute top-3 right-3 w-2.5 h-2.5 rounded-full bg-[#B9AA96] ring-2 ring-[#171717]" />
-        </button>
+          <button
+            type="button"
+            onClick={toggleWidget}
+            className="group relative flex items-center gap-2.5 pl-2 pr-3 sm:pr-4 py-2 rounded-full bg-[#171717] hover:bg-[#1E293B] text-white shadow-[0_10px_30px_rgba(23,23,23,0.3)] border border-[#DDD8CE]/50 hover:border-[#2563EB] transition-all duration-300 hover:scale-[1.03] active:scale-95 cursor-pointer"
+            aria-label="Open Trevori Style AI"
+          >
+            <span
+              className="absolute -inset-1 rounded-full bg-[#2563EB]/20 animate-ping opacity-35 pointer-events-none"
+              style={{ animationDuration: '3.2s' }}
+            />
+            <TrevoriBrandAvatar size="md" />
+            <div className="hidden sm:flex flex-col text-left pr-0.5">
+              <span className="text-xs font-bold tracking-wide text-white leading-tight">
+                Trevori Style AI
+              </span>
+              <span className="text-[10px] text-[#93C5FD] leading-tight">
+                Personal Stylist
+              </span>
+            </div>
+            <span className="sm:hidden text-xs font-semibold pr-1">Style AI</span>
+          </button>
+        </div>
       )}
 
-      {/* Interactive Chat Window Modal */}
+      {/* Open Chat Panel: Fullscreen keyboard-safe on Mobile, Polished Floating Drawer on Desktop */}
       {isOpen && (
         <div
-          className={`fixed transition-all duration-300 z-50 flex flex-col bg-[#FFFFFF] rounded-2xl shadow-2xl border border-[#DDD8CE] overflow-hidden ${
-            isExpanded
-              ? 'inset-2 sm:inset-6 md:inset-12'
-              : 'bottom-2 inset-x-2 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:w-[420px] md:w-[460px] h-[82vh] sm:h-[620px] max-h-[92vh]'
+          role="dialog"
+          aria-label="Trevori Style AI Shopping Assistant"
+          style={
+            isMobileScreen && mobileViewport
+              ? { height: `${mobileViewport.height}px`, top: `${mobileViewport.offsetTop}px` }
+              : undefined
+          }
+          className={`fixed z-50 flex flex-col bg-[#FBF9F5] shadow-2xl border border-[#DDD8CE] overflow-hidden transition-[width,height,inset] duration-200 ${
+            isMobileScreen
+              ? 'inset-x-0 top-0 h-[100dvh] rounded-none border-0'
+              : isExpanded
+              ? 'inset-6 md:inset-10 rounded-2xl'
+              : 'right-5 bottom-5 w-[420px] md:w-[450px] max-w-[calc(100vw-2.5rem)] h-[min(680px,calc(100vh-2.5rem))] rounded-2xl'
           }`}
         >
-          {/* Header Bar */}
-          <div className="px-4 py-3.5 bg-[#171717] text-[#F4F1EA] flex items-center justify-between border-b border-[#DDD8CE]/30">
-            <div>
-              <div className="flex items-center gap-1.5">
-                <h3 className="font-serif text-sm tracking-wider uppercase text-white">
-                  TREVORI CONCIERGE
-                </h3>
-                <span className="px-1.5 py-0.2 bg-[#B9AA96] text-[#171717] text-[8px] font-semibold tracking-wider uppercase">
-                  AI STYLIST
-                </span>
+          {/* Header */}
+          <div className="shrink-0 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 px-4 bg-[#171717] text-[#F4F1EA] flex items-center justify-between border-b border-white/10">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <TrevoriBrandAvatar size="md" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="font-serif text-base tracking-wide text-white font-semibold truncate">
+                    Trevori Style AI
+                  </h3>
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#2563EB] text-white text-[9px] font-bold uppercase tracking-wider shrink-0">
+                    Stylist
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#DDD8CE]/85 truncate">
+                  {activePrefCount > 0
+                    ? `${activePrefCount} active preference${activePrefCount === 1 ? '' : 's'} remembered`
+                    : 'Real-time Shopify & Atelier Shopping Concierge'}
+                </p>
               </div>
-              <p className="text-[10px] text-[#DDD8CE]/80 font-light">
-                Tailoring & Silhouette Advisor &bull; 24/7
-              </p>
             </div>
 
-            {/* Window Controls */}
-            <div className="flex items-center gap-1">
+            {/* Header Controls */}
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => setIsExpanded(!isExpanded)}
-                className="p-1.5 text-[#DDD8CE] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                title={isExpanded ? 'Restore window size' : 'Expand window'}
+                onClick={resetConversation}
+                className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#DDD8CE] hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex items-center justify-center"
+                title="Restart conversation & reset preferences"
+                aria-label="Restart conversation"
               >
-                {isExpanded ? (
-                  <Minimize2 className="w-3.5 h-3.5" />
-                ) : (
-                  <Maximize2 className="w-3.5 h-3.5" />
-                )}
+                <RotateCcw className="w-4 h-4" />
               </button>
 
               <button
                 type="button"
-                onClick={() => setIsOpen(false)}
-                className="p-1.5 text-[#DDD8CE] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                title="Close chat window"
+                onClick={minimizeWidget}
+                className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#DDD8CE] hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex items-center justify-center"
+                title="Minimize assistant"
+                aria-label="Minimize assistant"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+
+              {!isMobileScreen && (
+                <button
+                  type="button"
+                  onClick={toggleExpand}
+                  className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#DDD8CE] hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex items-center justify-center"
+                  title={isExpanded ? 'Restore panel size' : 'Expand panel'}
+                  aria-label={isExpanded ? 'Restore panel size' : 'Expand panel'}
+                >
+                  {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={closeWidget}
+                className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#DDD8CE] hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex items-center justify-center"
+                title="Close assistant"
+                aria-label="Close assistant"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Chat Interface Body */}
-          <div className="flex-1 overflow-hidden bg-[#F4F1EA]">
-            <TrevoriAIChat />
+          {/* Chat Workspace */}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <TrevoriAIChat
+              onViewProduct={() => {
+                if (isMobileScreen) {
+                  minimizeWidget();
+                }
+              }}
+            />
           </div>
         </div>
       )}

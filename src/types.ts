@@ -35,12 +35,45 @@ export interface Product {
   stockCount?: number;
   occasion?: string[]; // e.g. ['college', 'party', 'date', 'summer', 'wedding', 'streetwear']
   styleTags?: string[];
+  handle?: string;
+  onlineStoreUrl?: string;
+  source?: 'shopify' | 'printrove';
+  printroveProductId?: number;
+  printroveCatalogProductId?: number;
+  printroveCategoryId?: number;
+  printType?: string | null;
+  basePriceCost?: number;
+  printCost?: number;
+  totalCost?: number;
+  availableVariantCount?: number;
+  totalVariantCount?: number;
+  publicationStatus?: 'published' | 'draft' | 'archived';
+  isComplete?: boolean;
+  attentionReason?: string;
+  shopifyProductId?: string;
+  shopifyPushStatus?: string;
+  shopifySyncError?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  isFeatured?: boolean;
+  sortOrder?: number;
+  isActive?: boolean;
+  discontinuedAt?: string | null;
+  designIds?: number[];
   variants?: {
     id: string; // Real Variant ID
+    templateVariantId?: number;
+    catalogVariantId?: number;
     color: string;
     size: string;
     priceINR?: number;
+    costINR?: number;
     available?: boolean;
+    restockDate?: string | null;
+    quantityAvailable?: number | null;
+    mockupFront?: string;
+    mockupBack?: string;
+    sku?: string;
   }[];
 }
 
@@ -51,6 +84,8 @@ export interface CartItem {
   selectedColor: string;
   quantity: number;
   selectedVariantId?: string;
+  templateVariantId?: number;
+  sku?: string;
 }
 
 export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED';
@@ -65,14 +100,43 @@ export interface CurrencyConfig {
 // AI Assistant Types
 export type AIMessageRole = 'user' | 'assistant' | 'system';
 
+export interface AIStylistPreferences {
+  occasion?: string;
+  style?: string;
+  budgetMax?: number;
+  preferredColors?: string[];
+  preferredSize?: string;
+  gender?: 'Men' | 'Women' | 'Unisex';
+  category?: string;
+}
+
+export interface AIQuickReply {
+  label: string;
+  message: string;
+  kind?: 'style' | 'budget' | 'occasion' | 'action' | 'filter';
+}
+
+export interface AIOutfitSlot {
+  slot: string; // e.g. 'Top', 'Bottom', 'Layer', 'Accessory'
+  product: Product;
+  reason?: string;
+  selectedSize: string;
+  selectedColor: string;
+  alternatives: Product[];
+}
+
 export interface AIOutfitRecommendation {
   id: string;
   title: string;
   occasion: string;
+  style?: string;
+  budgetINR?: number;
+  withinBudget?: boolean;
   totalCostINR: number;
   description: string;
   styleAdvice: string;
   products: Product[];
+  slots?: AIOutfitSlot[];
 }
 
 export interface AISizeResult {
@@ -112,12 +176,28 @@ export interface AIOrderStatus {
   shippingAddress: string;
 }
 
+export interface AICartAction {
+  product: Product;
+  size: string;
+  color: string;
+  quantity: number;
+}
+
+export interface AIPageContext {
+  pathname: string;
+  viewingProductId?: string;
+  cartCount?: number;
+  cartSubtotalINR?: number;
+}
+
 export interface AIMessage {
   id: string;
   role: AIMessageRole;
   content: string;
   timestamp: number;
   products?: Product[];
+  productReasons?: Record<string, string>;
+  comparisonProducts?: Product[];
   outfit?: AIOutfitRecommendation;
   sizeResult?: AISizeResult;
   orderStatus?: AIOrderStatus;
@@ -129,5 +209,12 @@ export interface AIMessage {
     stylingTips: string;
   };
   suggestedActions?: string[];
+  quickReplies?: AIQuickReply[];
+  preferences?: AIStylistPreferences;
+  cartActions?: AICartAction[];
+  aiMode?: 'openai' | 'catalog-stylist';
+  notice?: string;
+  isError?: boolean;
+  retryPrompt?: string;
   isLoading?: boolean;
 }

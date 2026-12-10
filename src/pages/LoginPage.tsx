@@ -106,11 +106,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
     });
   };
 
-  // Synchronize mode if URL changes
+  // Synchronize mode if URL changes or show forwarded OAuth redirect errors
   useEffect(() => {
-    const stateEmail = (location.state as { email?: string } | null)?.email;
-    if (stateEmail && !identifier) {
-      setIdentifier(stateEmail);
+    const routeState = (location.state as { email?: string; authError?: string } | null) || null;
+    if (routeState?.email && !identifier) {
+      setIdentifier(routeState.email);
     }
     if (location.pathname === '/signup') {
       setIsSignUp(true);
@@ -121,25 +121,44 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
       setIsForgotPassword(false);
       clearErrorState();
     }
+    if (routeState?.authError) {
+      setError(routeState.authError);
+    }
   }, [location.pathname, location.state]);
 
-  // Process access_token if returning directly to /login or /signup from Google OAuth redirect
+  // Process access_token or error if returning directly to /login or /signup from Google OAuth redirect
   useEffect(() => {
-    if (window.location.hash && window.location.hash.includes('access_token=')) {
-      const hashParams = new URLSearchParams(window.location.hash.substring(1));
-      const accessToken = hashParams.get('access_token');
-      if (accessToken) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-        setIsLoading(true);
-        authApi
-          .google(accessToken)
-          .then((gUser) => completeAuthSession(gUser, 'google', 400))
-          .catch((err) => {
-            console.error('Google sign-in failed:', err);
-            setIsLoading(false);
-            applyAuthError(err, 'Could not verify Google authentication. Please try again.');
-          });
-      }
+    if (!window.location.hash) return;
+    if (!window.location.hash.includes('access_token=') && !window.location.hash.includes('error=')) {
+      return;
+    }
+
+    const hashParams = new URLSearchParams(window.location.hash.substring(1));
+    const oauthError = hashParams.get('error');
+    const accessToken = hashParams.get('access_token');
+
+    if (oauthError) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setIsLoading(false);
+      setError(
+        oauthError === 'access_denied'
+          ? 'Google authentication was cancelled.'
+          : 'Google sign-in could not be completed. Please try again.'
+      );
+      return;
+    }
+
+    if (accessToken) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setIsLoading(true);
+      authApi
+        .google(accessToken)
+        .then((gUser) => completeAuthSession(gUser, 'google', 400))
+        .catch((err) => {
+          console.error('Google sign-in failed:', err);
+          setIsLoading(false);
+          applyAuthError(err, 'Could not verify Google authentication. Please try again.');
+        });
     }
   }, [completeAuthSession]);
 
@@ -186,7 +205,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
               setError('Google authentication was cancelled.');
             }
           },
-          error_callback: () => {
+          error_callback: (gisErr: { type?: string } | undefined) => {
+            if (gisErr?.type === 'popup_failed_to_open') {
+              redirectToGoogleOAuth();
+              return;
+            }
             setIsLoading(false);
             setError('Google sign-in popup was closed or blocked. Please try again.');
           },
@@ -787,8 +810,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialMode }) => {
               {/* Google Button */}
               <button
                 type="button"
+                disabled={isLoading}
                 onClick={() => handleSocialLogin('google')}
-                className="w-full py-2.5 px-4 border border-neutral-200 hover:border-neutral-400 rounded-lg bg-white text-sm font-medium text-neutral-700 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-sm"
+                className="w-full py-2.5 px-4 border border-neutral-200 hover:border-neutral-400 rounded-lg bg-white text-sm font-medium text-neutral-700 flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24">
                   <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />

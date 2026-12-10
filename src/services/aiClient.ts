@@ -1,84 +1,124 @@
-import { AIMessage } from '../types';
-import { AIResponsePayload, processStylistQuery, analyzeFashionImage } from './aiEngine';
+import {
+  AICartAction,
+  AIMessage,
+  AIOrderStatus,
+  AIOutfitRecommendation,
+  AIPageContext,
+  AIQuickReply,
+  AISizeResult,
+  AIStylistPreferences,
+  Product,
+} from '../types';
 
-/**
- * Sends a message to the secure Trevori AI backend
- * Calls server endpoint `/api/ai/chat` (which holds OpenAI credentials safely server-side)
- * Gracefully falls back to local execution if backend API is offline
- */
-export async function sendChatMessage(
-  message: string,
-  history: AIMessage[] = []
-): Promise<AIResponsePayload> {
-  try {
-    const res = await fetch('/api/ai/chat', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        message,
-        history: history.map((h) => ({
-          role: h.role,
-          content: h.content,
-        })),
-      }),
-    });
+export interface AIChatResponsePayload {
+  message: string;
+  products?: Product[];
+  productReasons?: Record<string, string>;
+  comparisonProducts?: Product[];
+  outfit?: AIOutfitRecommendation;
+  sizeResult?: AISizeResult;
+  orderStatus?: AIOrderStatus;
+  quickReplies?: AIQuickReply[];
+  suggestedActions?: string[];
+  preferences?: AIStylistPreferences;
+  cartActions?: AICartAction[];
+  aiMode?: 'openai' | 'catalog-stylist';
+  notice?: string;
+  catalogMeta?: {
+    totalCount: number;
+    shopifyCount: number;
+    shopifyConfigured: boolean;
+    shopifyError: string | null;
+    printroveCount: number;
+  };
+}
 
-    if (res.ok) {
-      const contentType = res.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        const data = await res.json();
-        return data;
-      }
-    }
-  } catch (err) {
-    console.warn('[AI Client] API route unreachable, falling back to client-side engine:', err);
+export class AIClientError extends Error {
+  status: number;
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = 'AIClientError';
+    this.status = status;
   }
+}
 
-  // Graceful client-side fallback (or direct OpenAI if local key configured)
-  const localKey =
-    typeof window !== 'undefined'
-      ? localStorage.getItem('trevori_openai_api_key') ||
-        (import.meta.env.VITE_OPENAI_API_KEY as string) ||
-        undefined
-      : undefined;
-
-  return await processStylistQuery(message, history, localKey);
+export interface SendChatParams {
+  message: string;
+  image?: string;
+  history: AIMessage[];
+  preferences?: AIStylistPreferences;
+  pageContext?: AIPageContext;
+  signal?: AbortSignal;
 }
 
 /**
- * Uploads an inspiration photo to `/api/ai/vision` for fashion style analysis
+ * Calls the secure backend `/api/ai/chat` route.
+ * OpenAI, Shopify, and Printrove credentials remain strictly server-side.
  */
-export async function uploadFashionImage(
-  imageDataUrl: string
-): Promise<{
+export async function sendChatMessage({
+  message,
+  image,
+  history,
+  preferences,
+  pageContext,
+  signal,
+}: SendChatParams): Promise<AIChatResponsePayload> {
+  const res = await fetch('/api/ai/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      message,
+      ...(image ? { image } : {}),
+      history: history.slice(-10).map((h) => ({
+        role: h.role,
+        content: h.content,
+      })),
+      preferences: preferences || {},
+      pageContext: pageContext || {},
+    }),
+  });
+
+  const data = await res.json().catch(() => null);
+
+  if (!res.ok || !data || typeof data.message !== 'string') {
+    const errMsg =
+      (data as { error?: string } | null)?.error ||
+      (res.status === 429
+        ? 'You are sending messages too quickly. Please wait a few seconds and retry.'
+        : 'Trevori Style AI could not reach the catalog service right now. Please try again.');
+    throw new AIClientError(errMsg, res.status || 500);
+  }
+
+  return data as AIChatResponsePayload;
+}
+
+/**
+ * Sends a fashion inspiration photo to `/api/ai/vision` for analysis and real catalog matching.
+ */
+export async function uploadFashionImage(imageDataUrl: string): Promise<{
   analysis: {
     category: string;
     dominantColors: string[];
     vibe: string;
     stylingTips: string;
   };
-  matchedProducts: any[];
+  matchedProducts: Product[];
+  aiMode?: 'openai' | 'catalog-stylist';
 }> {
-  try {
-    const res = await fetch('/api/ai/vision', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ image: imageDataUrl }),
-    });
+  const res = await fetch('/api/ai/vision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image: imageDataUrl }),
+  });
 
-    if (res.ok) {
-      const contentType = res.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        return await res.json();
-      }
-    }
-  } catch (err) {
-    console.warn('[AI Client] Vision API unreachable, using client analysis:', err);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.analysis) {
+    const errMsg =
+      (data as { error?: string } | null)?.error ||
+      'Unable to inspect the image right now. Please try another photo or retry.';
+    throw new AIClientError(errMsg, res.status || 500);
   }
 
-  return await analyzeFashionImage(imageDataUrl);
+  return data;
 }

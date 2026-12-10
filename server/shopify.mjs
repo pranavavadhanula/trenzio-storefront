@@ -5,6 +5,9 @@
  * never bundled into the browser and is never returned in an API response.
  */
 
+import crypto from 'node:crypto';
+import { ensureSchema, isDatabaseConfigured, query as dbQuery } from './db.mjs';
+
 const DEFAULT_API_VERSION = '2026-10';
 const MAX_LINE_ITEMS = 100;
 const MAX_QUANTITY_PER_LINE = 99;
@@ -197,4 +200,980 @@ export async function createShopifyCheckoutUrl(lineItems, { countryCode = 'IN', 
   const discount = code ? `&discount=${encodeURIComponent(code)}` : '';
 
   return `https://${config.storeDomain}/cart/${cleanItems.join(',')}?currency=INR${discount}`;
+}
+
+const SHOPIFY_COLOR_HEX = {
+  black: '#171717',
+  'obsidian black': '#171717',
+  white: '#F8F8F6',
+  ivory: '#F4F1EA',
+  'ecru ivory': '#F4F1EA',
+  beige: '#D8CBB8',
+  taupe: '#B9AA96',
+  'warm taupe': '#B9AA96',
+  grey: '#A3A3A3',
+  gray: '#A3A3A3',
+  'ash grey': '#C9C9C9',
+  charcoal: '#363636',
+  navy: '#1E293B',
+  'navy blue': '#1E293B',
+  blue: '#2563EB',
+  olive: '#556B2F',
+  'olive green': '#556B2F',
+  green: '#2E5A44',
+  'forest green': '#2E5A44',
+  red: '#B91C1C',
+  crimson: '#991B1B',
+  'crimson red': '#991B1B',
+  maroon: '#6B1D2F',
+  brown: '#6B4423',
+};
+
+function resolveShopifyColorHex(name) {
+  const key = String(name || '').trim().toLowerCase();
+  if (SHOPIFY_COLOR_HEX[key]) return SHOPIFY_COLOR_HEX[key];
+  for (const [candidate, hex] of Object.entries(SHOPIFY_COLOR_HEX)) {
+    if (key.includes(candidate)) return hex;
+  }
+  return '#706B64';
+}
+
+function inferShopifyCategory(productType, tags = []) {
+  const raw = `${productType || ''} ${(Array.isArray(tags) ? tags : []).join(' ')}`.toLowerCase();
+  if (raw.includes('oversized')) return 'Oversized Tees';
+  if (raw.includes('hoodie')) return 'Hoodies';
+  if (raw.includes('sweatshirt') || raw.includes('fleece') || raw.includes('knit')) return 'Sweatshirts';
+  if (raw.includes('pant') || raw.includes('cargo') || raw.includes('trouser') || raw.includes('denim')) return 'Pants';
+  if (raw.includes('jacket') || raw.includes('outerwear') || raw.includes('coat')) return 'Jackets';
+  if (raw.includes('traditional') || raw.includes('kurta') || raw.includes('bandhgala') || raw.includes('lehenga') || raw.includes('saree')) return 'Traditional';
+  if (raw.includes('footwear') || raw.includes('shoe') || raw.includes('sneaker')) return 'Footwear';
+  if (raw.includes('accessor') || raw.includes('bag') || raw.includes('cap') || raw.includes('mug') || raw.includes('bottle')) return 'Accessories';
+  return productType || 'T-Shirts';
+}
+
+const GET_LIVE_PRODUCTS_QUERY = `
+  query GetProducts($first: Int!) {
+    products(first: $first) {
+      edges {
+        node {
+          id
+          handle
+          title
+          description
+          productType
+          tags
+          availableForSale
+          totalInventory
+          onlineStoreUrl
+          variants(first: 50) {
+            edges {
+              node {
+                id
+                title
+                sku
+                price {
+                  amount
+                  currencyCode
+                }
+                availableForSale
+                quantityAvailable
+                image {
+                  url
+                }
+                selectedOptions {
+                  name
+                  value
+                }
+              }
+            }
+          }
+          images(first: 8) {
+            edges {
+              node {
+                url
+                altText
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const GET_CHECKOUT_VARIANT_QUERY = `
+  query CheckoutVariant($id: ID!) {
+    node(id: $id) {
+      ... on ProductVariant {
+        id
+        title
+        sku
+        price { amount currencyCode }
+        availableForSale
+        quantityAvailable
+        selectedOptions { name value }
+        product { id title }
+      }
+    }
+  }
+`;
+
+/** Resolve a checkout line against live Shopify data; client prices are ignored. */
+export async function resolveShopifyCheckoutLine(item) {
+  const variantId = String(item?.shopifyVariantId || item?.selectedVariantId || '');
+  const productId = String(item?.productId || '');
+  if (!variantId.startsWith('gid://shopify/ProductVariant/') || !productId.startsWith('gid://shopify/Product/')) {
+    throw new ShopifyRequestError('Please refresh your bag and select a valid product variant.', 400);
+  }
+  const config = getShopifyConfig();
+  const upstream = await requestShopify(config, GET_CHECKOUT_VARIANT_QUERY, { id: variantId });
+  let json;
+  try { json = JSON.parse(upstream.body); } catch { json = null; }
+  const variant = json?.data?.node;
+  if (upstream.status < 200 || upstream.status >= 300 || json?.errors?.length || !variant || variant.product?.id !== productId) {
+    throw new ShopifyRequestError('This product variant could not be verified. Please refresh your bag.', 409);
+  }
+  if (!variant.availableForSale || (Number.isFinite(variant.quantityAvailable) && variant.quantityAvailable < item.quantity)) {
+    throw new ShopifyRequestError('This product variant is no longer available in the requested quantity.', 409);
+  }
+  const amount = Number(variant.price?.amount);
+  if (!Number.isSafeInteger(amount) || amount <= 0 || variant.price?.currencyCode !== 'INR') {
+    throw new ShopifyRequestError('This product cannot currently be checked out in INR.', 409);
+  }
+  const options = Array.isArray(variant.selectedOptions) ? variant.selectedOptions : [];
+  const option = (names, fallback) => options.find((o) => names.includes(String(o.name).toLowerCase()))?.value || fallback;
+  return {
+    ...item,
+    productId,
+    selectedVariantId: variant.id,
+    name: variant.product.title,
+    size: option(['size', 'fit'], variant.title),
+    color: option(['color', 'colour', 'shade', 'finish'], 'Default'),
+    sku: variant.sku || undefined,
+    unitPriceINR: amount,
+    source: 'shopify',
+  };
+}
+
+let shopifyCatalogCache = null;
+let shopifyCatalogCacheAt = 0;
+const SHOPIFY_CACHE_TTL_MS = 30 * 1000;
+
+/**
+ * Fetches and normalizes live Shopify products directly on the server.
+ * Never fabricates stock, variants, prices, or colors.
+ */
+export async function fetchLiveShopifyCatalog(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && shopifyCatalogCache && now - shopifyCatalogCacheAt < SHOPIFY_CACHE_TTL_MS) {
+    return shopifyCatalogCache;
+  }
+
+  let config;
+  try {
+    config = getShopifyConfig();
+  } catch (err) {
+    return {
+      configured: false,
+      products: [],
+      error: err?.message || 'Shopify is not configured.',
+    };
+  }
+
+  try {
+    const upstream = await requestShopify(config, GET_LIVE_PRODUCTS_QUERY, { first: 50 });
+    let json = null;
+    try {
+      json = JSON.parse(upstream.body);
+    } catch {
+      json = null;
+    }
+
+    if (upstream.status < 200 || upstream.status >= 300 || json?.errors?.length) {
+      const msg =
+        json?.errors?.map((e) => e?.message).filter(Boolean).join('; ') ||
+        `Shopify API returned HTTP ${upstream.status}`;
+      return {
+        configured: true,
+        products: [],
+        error: msg,
+        status: upstream.status,
+      };
+    }
+
+    const edges = json?.data?.products?.edges || [];
+    const products = edges.map(({ node }) => {
+      const variantNodes = (node.variants?.edges || []).map((e) => e.node);
+      const firstAvailable = variantNodes.find((v) => v.availableForSale) || variantNodes[0];
+      const rawPrice = firstAvailable ? parseFloat(firstAvailable.price?.amount || '0') : 0;
+      const images = (node.images?.edges || []).map((e) => e?.node?.url).filter(Boolean);
+
+      const colorMap = new Map();
+      const sizeSet = new Set();
+
+      const variants = variantNodes.map((v) => {
+        const opts = Array.isArray(v.selectedOptions) ? v.selectedOptions : [];
+        const colorOpt = opts.find((o) => ['color', 'colour', 'shade', 'finish'].includes(String(o.name).toLowerCase()));
+        const sizeOpt = opts.find((o) => ['size', 'fit'].includes(String(o.name).toLowerCase()));
+        const colorName = colorOpt?.value?.trim() || 'Default';
+        const sizeName = sizeOpt?.value?.trim() || (v.title !== 'Default Title' ? v.title : 'Free Size');
+
+        if (colorName && colorName !== 'Default' && !colorMap.has(colorName)) {
+          colorMap.set(colorName, { name: colorName, hex: resolveShopifyColorHex(colorName) });
+        }
+        if (sizeName) {
+          sizeSet.add(sizeName);
+        }
+
+        return {
+          id: v.id,
+          color: colorName,
+          size: sizeName,
+          priceINR: parseFloat(v.price?.amount || '0') || rawPrice,
+          available: Boolean(v.availableForSale),
+          quantityAvailable: v.quantityAvailable ?? null,
+          mockupFront: v.image?.url || undefined,
+          sku: v.sku || undefined,
+        };
+      });
+
+      const hasAvailableVariant = variants.some((v) => v.available);
+      const inStock =
+        typeof node.availableForSale === 'boolean'
+          ? node.availableForSale && (variants.length === 0 || hasAvailableVariant)
+          : hasAvailableVariant;
+
+      const stockCount =
+        typeof node.totalInventory === 'number'
+          ? node.totalInventory
+          : variants.reduce((sum, v) => sum + (typeof v.quantityAvailable === 'number' ? v.quantityAvailable : 0), 0) || undefined;
+
+      const tags = Array.isArray(node.tags) ? node.tags : [];
+      const gender = tags.some((t) => t.toLowerCase() === 'women')
+        ? 'Women'
+        : tags.some((t) => t.toLowerCase() === 'men')
+        ? 'Men'
+        : 'Unisex';
+
+      const fallbackImg = images[0] || '/images/products/black.png';
+
+      return {
+        id: node.id,
+        handle: node.handle,
+        onlineStoreUrl: node.onlineStoreUrl || undefined,
+        source: 'shopify',
+        name: node.title,
+        category: inferShopifyCategory(node.productType, tags),
+        gender,
+        priceINR: rawPrice > 0 ? rawPrice : 0,
+        images: {
+          primary: fallbackImg,
+          secondary: images[1] || fallbackImg,
+          detail: images[2] || images[1] || fallbackImg,
+        },
+        colors: Array.from(colorMap.values()),
+        sizes: Array.from(sizeSet),
+        fabric:
+          tags.find((t) => ['cotton', 'terry', 'linen'].some((w) => t.toLowerCase().includes(w))) ||
+          'Shopify Verified Garment',
+        fitDescription: node.description || 'Live item synced from Shopify store.',
+        modelMeasurements: '',
+        inStock,
+        stockCount,
+        isNewArrival: true,
+        isBestSeller: tags.some((t) => t.toLowerCase().includes('bestseller')),
+        styleTags: tags,
+        occasion: tags.filter((t) =>
+          ['party', 'college', 'casual', 'streetwear', 'classy', 'date', 'wedding', 'traditional', 'formal', 'summer'].includes(
+            t.toLowerCase()
+          )
+        ),
+        variants,
+      };
+    });
+
+    const result = { configured: true, products, error: null };
+    shopifyCatalogCache = result;
+    shopifyCatalogCacheAt = now;
+    return result;
+  } catch (err) {
+    return {
+      configured: true,
+      products: [],
+      error: err?.message || 'Could not reach Shopify.',
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Optional Shopify Admin API Sync (when SHOPIFY_ADMIN_TOKEN is set)  */
+/* ------------------------------------------------------------------ */
+
+export function isShopifyAdminConfigured() {
+  const domain = normalizeDomain(process.env.SHOPIFY_STORE_DOMAIN);
+  const adminToken = String(process.env.SHOPIFY_ADMIN_TOKEN || '').trim();
+  return Boolean(domain && adminToken && /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(domain));
+}
+
+export function getShopifyAdminConfig() {
+  const storeDomain = normalizeDomain(process.env.SHOPIFY_STORE_DOMAIN);
+  const adminAccessToken = String(process.env.SHOPIFY_ADMIN_TOKEN || '').trim();
+
+  if (!storeDomain || !adminAccessToken) {
+    throw new ShopifyConfigError(
+      'Shopify Admin API is not configured. Set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN on the server.'
+    );
+  }
+
+  return {
+    storeDomain,
+    adminAccessToken,
+    apiVersion: normalizeApiVersion(process.env.SHOPIFY_API_VERSION),
+  };
+}
+
+export async function shopifyAdminGraphql(query, variables = {}) {
+  const config = getShopifyAdminConfig();
+  let response;
+
+  try {
+    response = await fetch(
+      `https://${config.storeDomain}/admin/api/${config.apiVersion}/graphql.json`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Shopify-Access-Token': config.adminAccessToken,
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(15_000),
+      }
+    );
+  } catch {
+    throw new ShopifyRequestError('Could not reach Shopify Admin API.', 502);
+  }
+
+  const text = await response.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+
+  if (!response.ok || json?.errors?.length) {
+    const msg =
+      json?.errors?.map((e) => e?.message).filter(Boolean).join('; ') ||
+      `Shopify Admin API returned HTTP ${response.status}`;
+    throw new ShopifyRequestError(msg, response.status || 502);
+  }
+
+  return json?.data || null;
+}
+
+const FIND_PRODUCT_BY_HANDLE_QUERY = `
+  query FindProductByHandle($handle: String!) {
+    productByHandle(handle: $handle) {
+      id
+      handle
+      onlineStoreUrl
+      variants(first: 100) {
+        nodes {
+          id
+          sku
+          selectedOptions {
+            name
+            value
+          }
+        }
+      }
+    }
+  }
+`;
+
+const PRODUCT_SET_MUTATION = `
+  mutation ProductSet($input: ProductSetInput!, $synchronous: Boolean!) {
+    productSet(input: $input, synchronous: $synchronous) {
+      product {
+        id
+        handle
+        onlineStoreUrl
+        variants(first: 100) {
+          nodes {
+            id
+            sku
+            selectedOptions {
+              name
+              value
+            }
+          }
+        }
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+const ORDER_CREATE_MUTATION = `
+  mutation OrderCreate($order: OrderCreateOrderInput!) {
+    orderCreate(order: $order) {
+      order {
+        id
+        name
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+function buildShopifyHandle(product) {
+  const base = String(product.name || 'trevori-piece')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48);
+  const pid = String(product.printroveProductId || product.id || '').replace(/[^a-z0-9]/gi, '');
+  return `${base || 'piece'}-${pid}`.slice(0, 72);
+}
+
+/**
+ * Syncs a normalized Printrove product into Shopify via Admin GraphQL API.
+ * Used when SHOPIFY_ADMIN_TOKEN is configured and Printrove's native push is unavailable.
+ */
+export async function syncPrintroveProductToShopifyAdmin(product) {
+  if (!isShopifyAdminConfigured()) {
+    return { synced: false, reason: 'SHOPIFY_ADMIN_TOKEN not configured' };
+  }
+
+  const handle = buildShopifyHandle(product);
+  const existingData = await shopifyAdminGraphql(FIND_PRODUCT_BY_HANDLE_QUERY, { handle });
+  const existingId = product.shopifyProductId || existingData?.productByHandle?.id || undefined;
+
+  const variants = Array.isArray(product.variants) ? product.variants.filter((v) => v.available !== false) : [];
+  const colors = Array.from(new Set(variants.map((v) => v.color || 'Default')));
+  const sizes = Array.from(new Set(variants.map((v) => v.size || 'L')));
+
+  const productOptions = [
+    { name: 'Color', values: (colors.length ? colors : ['Default']).map((name) => ({ name })) },
+    { name: 'Size', values: (sizes.length ? sizes : ['L']).map((name) => ({ name })) },
+  ];
+
+  const shopifyVariants = (variants.length ? variants : [{ color: 'Default', size: 'L', priceINR: product.priceINR, sku: product.id }])
+    .slice(0, 100)
+    .map((v) => ({
+      sku: String(v.sku || `${product.id}-${v.color}-${v.size}`).slice(0, 120),
+      price: String((Number(v.priceINR || product.priceINR || 999)).toFixed(2)),
+      optionValues: [
+        { optionName: 'Color', name: String(v.color || 'Default') },
+        { optionName: 'Size', name: String(v.size || 'L') },
+      ],
+    }));
+
+  const mediaUrls = Array.from(
+    new Set(
+      [
+        product.images?.primary,
+        product.images?.secondary,
+        ...variants.map((v) => v.mockupFront).filter(Boolean),
+      ].filter((u) => typeof u === 'string' && u.startsWith('https://'))
+    )
+  ).slice(0, 12);
+
+  const input = {
+    ...(existingId ? { id: existingId } : {}),
+    title: product.name,
+    handle,
+    descriptionHtml: product.descriptionHtml || `<p>${product.fitDescription || ''}</p>`,
+    vendor: 'TREVORI x Printrove',
+    productType: product.category || 'Apparel',
+    status: 'ACTIVE',
+    tags: Array.from(
+      new Set([
+        'Printrove',
+        `printrove-product-${product.printroveProductId || String(product.id).replace(/^printrove-/, '')}`,
+        product.category,
+        product.gender,
+      ].filter(Boolean))
+    ),
+    productOptions,
+    variants: shopifyVariants,
+    ...(mediaUrls.length
+      ? {
+          files: mediaUrls.map((url) => ({
+            originalSource: url,
+            contentType: 'IMAGE',
+          })),
+        }
+      : {}),
+  };
+
+  const data = await shopifyAdminGraphql(PRODUCT_SET_MUTATION, { input, synchronous: true });
+  const payload = data?.productSet;
+  if (payload?.userErrors?.length) {
+    throw new ShopifyRequestError(payload.userErrors.map((e) => e.message).join('; '), 422);
+  }
+
+  const returnedNodes = payload?.product?.variants?.nodes || [];
+  const variantMap = {};
+  for (const node of returnedNodes) {
+    if (!node?.id) continue;
+    if (node.sku) variantMap[node.sku] = node.id;
+    const matchedLocal = variants.find((v) => {
+      if (v.sku && node.sku && v.sku === node.sku) return true;
+      const optColor = node.selectedOptions?.find((o) => o.name?.toLowerCase() === 'color')?.value;
+      const optSize = node.selectedOptions?.find((o) => o.name?.toLowerCase() === 'size')?.value;
+      return (
+        optColor &&
+        optSize &&
+        String(v.color || '').toLowerCase() === String(optColor).toLowerCase() &&
+        String(v.size || '').toLowerCase() === String(optSize).toLowerCase()
+      );
+    });
+    if (matchedLocal?.templateVariantId || matchedLocal?.id) {
+      variantMap[String(matchedLocal.templateVariantId || matchedLocal.id)] = node.id;
+    }
+  }
+
+  return {
+    synced: true,
+    shopifyProductId: payload?.product?.id || existingId || null,
+    shopifyProductUrl: payload?.product?.onlineStoreUrl || null,
+    variantMap,
+  };
+}
+
+/**
+ * Mirrors a paid Trevori order to Shopify Admin API when SHOPIFY_ADMIN_TOKEN is set.
+ */
+export async function syncOrderToShopifyAdmin(order) {
+  if (!isShopifyAdminConfigured()) {
+    return { synced: false, reason: 'SHOPIFY_ADMIN_TOKEN not configured' };
+  }
+
+  const shipping = order.shippingDetails || {};
+  const nameParts = String(shipping.name || order.customerName || 'Trevori Customer')
+    .trim()
+    .split(/\s+/);
+  const firstName = nameParts[0] || 'Trevori';
+  const lastName = nameParts.slice(1).join(' ') || 'Customer';
+
+  const lineItems = (Array.isArray(order.items) ? order.items : []).map((item) => ({
+    title: `${item.name} (${item.color} / ${item.size})`,
+    quantity: Number(item.quantity || 1),
+    priceSet: {
+      shopMoney: {
+        amount: String(Number(item.unitPriceINR || 0).toFixed(2)),
+        currencyCode: order.currency || 'INR',
+      },
+    },
+    sku: item.sku || undefined,
+    requiresShipping: true,
+  }));
+
+  if (lineItems.length === 0) {
+    return { synced: false, reason: 'No line items to sync' };
+  }
+
+  const orderInput = {
+    email: shipping.email || order.customerEmail || undefined,
+    phone: shipping.phone || order.customerPhone || undefined,
+    financialStatus: 'PAID',
+    note: `Trevori Order ${order.id} | Razorpay ${order.razorpayPaymentId || ''}`.trim(),
+    tags: ['trevori-checkout', 'printrove'],
+    lineItems,
+    ...(shipping.address1
+      ? {
+          shippingAddress: {
+            firstName,
+            lastName,
+            address1: shipping.address1,
+            address2: shipping.address2 || undefined,
+            city: shipping.city || undefined,
+            province: shipping.state || undefined,
+            zip: shipping.pincode || undefined,
+            countryCode: 'IN',
+            phone: shipping.phone || order.customerPhone || undefined,
+          },
+        }
+      : {}),
+  };
+
+  const data = await shopifyAdminGraphql(ORDER_CREATE_MUTATION, { order: orderInput });
+  const payload = data?.orderCreate;
+  if (payload?.userErrors?.length) {
+    throw new ShopifyRequestError(payload.userErrors.map((e) => e.message).join('; '), 422);
+  }
+
+  return {
+    synced: true,
+    shopifyOrderId: payload?.order?.id || null,
+    shopifyOrderName: payload?.order?.name || null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Shopify Webhook Verification & Order -> Printrove Mapping          */
+/* ------------------------------------------------------------------ */
+
+export function verifyShopifyWebhookHmac(rawBody, hmacHeader) {
+  const secret = String(process.env.SHOPIFY_WEBHOOK_SECRET || '').trim();
+  if (!secret || !rawBody || !hmacHeader) return false;
+
+  const expectedB64 = crypto
+    .createHmac('sha256', secret)
+    .update(rawBody)
+    .digest('base64');
+
+  const received = String(hmacHeader).trim();
+  const expectedBuf = Buffer.from(expectedB64, 'utf8');
+  const receivedBuf = Buffer.from(received, 'utf8');
+  if (expectedBuf.length !== receivedBuf.length) return false;
+
+  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+/**
+ * Pure mapper converting a Shopify Order payload (webhook or Admin API) into a
+ * normalized Trevori order record with exact Printrove vs non-Printrove item split.
+ */
+export function parseShopifyOrderForPrintrove(shopifyOrder, { printroveRows = [] } = {}) {
+  if (!shopifyOrder || typeof shopifyOrder !== 'object') return null;
+
+  const shopifyId = String(shopifyOrder.admin_graphql_api_id || shopifyOrder.id || '').trim();
+  const numericShopifyId = String(shopifyOrder.id || shopifyId.split('/').pop() || '').trim();
+  const financialStatus = String(
+    shopifyOrder.financial_status || shopifyOrder.displayFinancialStatus || ''
+  ).toLowerCase();
+  const isPaid = financialStatus === 'paid' || financialStatus === 'partially_paid' || financialStatus === 'authorized';
+  const isCancelled = Boolean(shopifyOrder.cancelled_at || shopifyOrder.cancelledAt);
+
+  const ship = shopifyOrder.shipping_address || shopifyOrder.shippingAddress || {};
+  const customer = shopifyOrder.customer || {};
+  const customerName =
+    [ship.first_name || ship.firstName, ship.last_name || ship.lastName].filter(Boolean).join(' ') ||
+    [customer.first_name || customer.firstName, customer.last_name || customer.lastName].filter(Boolean).join(' ') ||
+    ship.name ||
+    'Shopify Customer';
+
+  const customerEmail = String(shopifyOrder.email || shopifyOrder.contact_email || customer.email || '').trim();
+  const customerPhone = String(ship.phone || shopifyOrder.phone || customer.phone || '').replace(/\s+/g, '');
+
+  const shippingDetails = {
+    name: customerName,
+    email: customerEmail,
+    phone: customerPhone,
+    address1: String(ship.address1 || '').trim(),
+    address2: String(ship.address2 || '').trim(),
+    city: String(ship.city || '').trim(),
+    state: String(ship.province || ship.provinceCode || '').trim(),
+    pincode: String(ship.zip || '').replace(/\s+/g, '').trim(),
+    country: String(ship.country || ship.country_code || 'India').trim(),
+  };
+
+  const rawLines = Array.isArray(shopifyOrder.line_items)
+    ? shopifyOrder.line_items
+    : Array.isArray(shopifyOrder.lineItems?.nodes)
+      ? shopifyOrder.lineItems.nodes
+      : [];
+
+  const items = [];
+  let hasPrintroveItems = false;
+
+  for (const line of rawLines) {
+    const sku = String(line.sku || '').trim();
+    const shopVarIdNum = line.variant_id ? String(line.variant_id) : '';
+    const shopVarGid = line.variant_id ? `gid://shopify/ProductVariant/${line.variant_id}` : line.variant?.id || '';
+    const shopProdGid = line.product_id ? `gid://shopify/Product/${line.product_id}` : line.product?.id || '';
+
+    const matchedRow = printroveRows.find((row) => {
+      const varMap = row.shopify_variant_map && typeof row.shopify_variant_map === 'object' ? row.shopify_variant_map : {};
+      if (shopVarGid && Object.values(varMap).includes(shopVarGid)) return true;
+      if (shopVarIdNum && Object.values(varMap).some((v) => String(v).endsWith(`/${shopVarIdNum}`))) return true;
+      if (row.shopify_product_id && shopProdGid && (row.shopify_product_id === shopProdGid || String(row.shopify_product_id).endsWith(`/${line.product_id}`))) {
+        return true;
+      }
+      const variants = Array.isArray(row.variants) ? row.variants : [];
+      return Boolean(sku && variants.some((v) => v.sku === sku));
+    });
+
+    let matchedVariant = null;
+    if (matchedRow) {
+      const variants = Array.isArray(matchedRow.variants) ? matchedRow.variants : [];
+      const varMap = matchedRow.shopify_variant_map || {};
+      const mappedKey = Object.entries(varMap).find(
+        ([, gid]) => (shopVarGid && gid === shopVarGid) || (shopVarIdNum && String(gid).endsWith(`/${shopVarIdNum}`))
+      )?.[0];
+      matchedVariant =
+        variants.find((v) => mappedKey && (String(v.templateVariantId) === mappedKey || String(v.id) === mappedKey || v.sku === mappedKey)) ||
+        variants.find((v) => sku && v.sku === sku) ||
+        variants[0] ||
+        null;
+    }
+
+    const isPrintrove = Boolean(matchedRow || matchedVariant);
+    if (isPrintrove) hasPrintroveItems = true;
+
+    const unitPriceINR = Math.round(
+      Number(line.price || line.originalUnitPriceSet?.shopMoney?.amount || matchedRow?.price_inr || 0)
+    );
+
+    items.push({
+      source: isPrintrove ? 'printrove' : 'shopify',
+      productId: matchedRow ? matchedRow.id : `shopify-${line.product_id || line.id}`,
+      ...(matchedRow?.printrove_product_id ? { printroveProductId: Number(matchedRow.printrove_product_id) } : {}),
+      ...(matchedVariant?.templateVariantId || matchedVariant?.id
+        ? { templateVariantId: Number(matchedVariant.templateVariantId || matchedVariant.id) }
+        : {}),
+      ...(shopVarGid ? { shopifyVariantId: shopVarGid } : {}),
+      ...(sku || matchedVariant?.sku ? { sku: sku || matchedVariant.sku } : {}),
+      name: String(line.title || line.name || matchedRow?.name || 'Item'),
+      size: matchedVariant?.size || String(line.variant_title || 'Standard').split('/').pop()?.trim() || 'Standard',
+      color: matchedVariant?.color || String(line.variant_title || 'Classic').split('/')[0]?.trim() || 'Classic',
+      quantity: Math.max(1, Number(line.quantity || 1)),
+      unitPriceINR,
+      image: matchedVariant?.mockupFront || matchedRow?.mockup?.front_mockup || undefined,
+    });
+  }
+
+  const totalINR = Math.round(
+    Number(
+      shopifyOrder.total_price ||
+        shopifyOrder.current_total_price ||
+        shopifyOrder.totalPriceSet?.shopMoney?.amount ||
+        items.reduce((sum, i) => sum + i.unitPriceINR * i.quantity, 0)
+    )
+  );
+
+  return {
+    id: `ord_shp_${numericShopifyId || Date.now()}`,
+    shopifyOrderId: shopifyId || numericShopifyId,
+    shopifyOrderName: String(shopifyOrder.name || `#${shopifyOrder.order_number || numericShopifyId}`),
+    isPaid,
+    isCancelled,
+    hasPrintroveItems,
+    customerName,
+    customerEmail,
+    customerPhone,
+    shippingDetails,
+    shippingAddress: [
+      shippingDetails.address1,
+      shippingDetails.address2,
+      shippingDetails.city,
+      shippingDetails.state,
+      shippingDetails.pincode,
+      shippingDetails.country,
+    ]
+      .filter(Boolean)
+      .join(', '),
+    items,
+    totalINR,
+    currency: String(shopifyOrder.currency || 'INR'),
+  };
+}
+
+export async function ingestShopifyOrderWebhook({ rawBody, hmacHeader, webhookId, payload }) {
+  const secretConfigured = Boolean(String(process.env.SHOPIFY_WEBHOOK_SECRET || '').trim());
+  if (!secretConfigured) {
+    throw new ShopifyConfigError('SHOPIFY_WEBHOOK_SECRET is not configured on the server.');
+  }
+  if (!verifyShopifyWebhookHmac(rawBody, hmacHeader)) {
+    throw new ShopifyRequestError('Invalid Shopify webhook HMAC signature.', 401);
+  }
+  if (!isDatabaseConfigured()) {
+    throw new ShopifyRequestError('Database must be configured to ingest Shopify orders.', 503);
+  }
+
+  await ensureSchema();
+  const rawText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody;
+  const orderJson = payload || (typeof rawText === 'string' && rawText ? JSON.parse(rawText) : {});
+  const eventKey = webhookId ? `shopify:${webhookId}` : `shopify:${orderJson.id}:${orderJson.updated_at || ''}`;
+
+  const dedup = await dbQuery(
+    `INSERT INTO webhook_events (id, provider, event_type, payload)
+     VALUES ($1, 'shopify', 'orders/paid', $2)
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+    [eventKey, JSON.stringify(orderJson)]
+  );
+  if (dedup.rows.length === 0) {
+    return { accepted: true, duplicate: true, orderId: null, shouldSubmitToPrintrove: false };
+  }
+
+  const { rows: printroveRows } = await dbQuery(
+    `SELECT id, printrove_product_id, name, price_inr, mockup, variants, shopify_product_id, shopify_variant_map
+     FROM printrove_products WHERE is_active = true`
+  );
+
+  const parsed = parseShopifyOrderForPrintrove(orderJson, { printroveRows });
+  if (!parsed) {
+    return { accepted: true, duplicate: false, orderId: null, shouldSubmitToPrintrove: false };
+  }
+
+  const existing = await dbQuery(
+    `SELECT id FROM orders WHERE id = $1 OR shopify_order_id = $2 LIMIT 1`,
+    [parsed.id, parsed.shopifyOrderId]
+  );
+
+  let trevoriOrderId = existing.rows[0]?.id || parsed.id;
+  if (existing.rows.length === 0) {
+    await dbQuery(
+      `INSERT INTO orders (
+         id, customer_email, customer_name, customer_phone,
+         shipping_address, shipping_details, items, subtotal_inr, discount_inr,
+         total_inr, currency, status, paid_at,
+         printrove_submission_status, shopify_order_id, shopify_order_name, shopify_sync_status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, $9, $10, $11, $12, $13, $14, 'synced')`,
+      [
+        trevoriOrderId,
+        parsed.customerEmail || null,
+        parsed.customerName,
+        parsed.customerPhone || null,
+        parsed.shippingAddress,
+        JSON.stringify(parsed.shippingDetails),
+        JSON.stringify(parsed.items),
+        parsed.totalINR,
+        parsed.currency,
+        parsed.isCancelled ? 'cancelled' : parsed.isPaid ? 'paid' : 'pending',
+        parsed.isPaid ? new Date() : null,
+        parsed.hasPrintroveItems ? 'pending' : 'skipped',
+        parsed.shopifyOrderId,
+        parsed.shopifyOrderName,
+      ]
+    );
+  }
+
+  return {
+    accepted: true,
+    duplicate: false,
+    orderId: trevoriOrderId,
+    shopifyOrderName: parsed.shopifyOrderName,
+    shouldSubmitToPrintrove: parsed.isPaid && !parsed.isCancelled && parsed.hasPrintroveItems,
+  };
+}
+
+const RECENT_PAID_ORDERS_QUERY = `
+  query RecentPaidOrders($first: Int!) {
+    orders(first: $first, sortKey: CREATED_AT, reverse: true, query: "financial_status:paid") {
+      nodes {
+        id
+        name
+        email
+        phone
+        displayFinancialStatus
+        cancelledAt
+        createdAt
+        totalPriceSet {
+          shopMoney {
+            amount
+            currencyCode
+          }
+        }
+        shippingAddress {
+          firstName
+          lastName
+          address1
+          address2
+          city
+          province
+          provinceCode
+          zip
+          country
+          phone
+        }
+        lineItems(first: 50) {
+          nodes {
+            id
+            title
+            name
+            sku
+            quantity
+            variant {
+              id
+            }
+            product {
+              id
+            }
+            originalUnitPriceSet {
+              shopMoney {
+                amount
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+export async function pollShopifyPaidOrdersIntoDb(limit = 20) {
+  if (!isShopifyAdminConfigured() || !isDatabaseConfigured()) {
+    return { polled: 0, ingested: 0, orderIdsToSubmit: [] };
+  }
+  await ensureSchema();
+
+  const data = await shopifyAdminGraphql(RECENT_PAID_ORDERS_QUERY, { first: Math.min(50, Math.max(1, limit)) });
+  const nodes = data?.orders?.nodes || [];
+  const { rows: printroveRows } = await dbQuery(
+    `SELECT id, printrove_product_id, name, price_inr, mockup, variants, shopify_product_id, shopify_variant_map
+     FROM printrove_products WHERE is_active = true`
+  );
+
+  let ingested = 0;
+  const orderIdsToSubmit = [];
+
+  for (const node of nodes) {
+    const parsed = parseShopifyOrderForPrintrove(node, { printroveRows });
+    if (!parsed || !parsed.hasPrintroveItems) continue;
+
+    const existing = await dbQuery(
+      `SELECT id, printrove_order_id FROM orders WHERE shopify_order_id = $1 OR id = $2 LIMIT 1`,
+      [parsed.shopifyOrderId, parsed.id]
+    );
+    if (existing.rows.length > 0) {
+      if (!existing.rows[0].printrove_order_id && parsed.isPaid && !parsed.isCancelled) {
+        orderIdsToSubmit.push(existing.rows[0].id);
+      }
+      continue;
+    }
+
+    await dbQuery(
+      `INSERT INTO orders (
+         id, customer_email, customer_name, customer_phone,
+         shipping_address, shipping_details, items, subtotal_inr, discount_inr,
+         total_inr, currency, status, paid_at,
+         printrove_submission_status, shopify_order_id, shopify_order_name, shopify_sync_status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, $9, $10, $11, 'pending', $12, $13, 'synced')
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        parsed.id,
+        parsed.customerEmail || null,
+        parsed.customerName,
+        parsed.customerPhone || null,
+        parsed.shippingAddress,
+        JSON.stringify(parsed.shippingDetails),
+        JSON.stringify(parsed.items),
+        parsed.totalINR,
+        parsed.currency,
+        parsed.isCancelled ? 'cancelled' : parsed.isPaid ? 'paid' : 'pending',
+        parsed.isPaid ? new Date() : null,
+        parsed.shopifyOrderId,
+        parsed.shopifyOrderName,
+      ]
+    );
+    ingested += 1;
+    if (parsed.isPaid && !parsed.isCancelled) {
+      orderIdsToSubmit.push(parsed.id);
+    }
+  }
+
+  return { polled: nodes.length, ingested, orderIdsToSubmit };
 }

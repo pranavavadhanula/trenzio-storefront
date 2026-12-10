@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "start": "node server/index.mjs",
     "typecheck": "tsc --noEmit",
-    "check:secrets": "node scripts/scan-secrets.mjs"
+    "check:secrets": "node scripts/scan-secrets.mjs",
+    "test": "node --test server/checkout.test.mjs server/printroveCatalog.test.mjs"
   },
   "engines": {
     "node": ">=22"

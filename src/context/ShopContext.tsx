@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { Product, CartItem, CurrencyCode } from '../types';
 import { CURRENCIES } from '../data/products';
 import { fetchShopifyProducts } from '../services/shopify';
@@ -11,7 +11,16 @@ interface ShopContextType {
   isLoadingProducts: boolean;
   refreshProducts: () => Promise<void>;
   isSyncingPrintrove: boolean;
-  syncPrintrove: () => Promise<{ productsCount: number; designsCount: number } | null>;
+  syncPrintrove: () => Promise<{
+    productsCount: number;
+    designsCount: number;
+    stats?: {
+      newProductsCount: number;
+      updatedProductsCount: number;
+      unavailableProductsCount: number;
+      archivedProductsCount: number;
+    };
+  } | null>;
   cart: CartItem[];
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
@@ -23,7 +32,8 @@ interface ShopContextType {
     selectedSize: string,
     selectedColor: string,
     quantity?: number,
-    explicitVariantId?: string
+    explicitVariantId?: string,
+    openDrawer?: boolean
   ) => void;
   removeFromCart: (cartItemId: string) => void;
   updateQuantity: (cartItemId: string, newQty: number) => void;
@@ -128,8 +138,11 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // React state. Nothing sensitive is written to localStorage.
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+  // Monotonic counter prevents an earlier /api/auth/me check from overwriting a newer login()/logout().
+  const authRevisionRef = useRef(0);
 
   const login = (data: Partial<UserProfile>) => {
+    authRevisionRef.current += 1;
     const newUser: UserProfile = {
       id: data.id,
       name: data.name || (data.email ? data.email.split('@')[0].toUpperCase() : 'VIP Member'),
@@ -145,9 +158,11 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role: data.role || 'customer',
     };
     setUser(newUser);
+    setIsAuthLoading(false);
   };
 
   const logout = async () => {
+    authRevisionRef.current += 1;
     try {
       await authApi.logout();
     } catch {
@@ -157,18 +172,26 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const refreshSession = async () => {
+    const startRevision = authRevisionRef.current;
     try {
       const sessionUser = await authApi.me();
-      setUser(sessionUser ? toProfile(sessionUser) : null);
+      if (authRevisionRef.current === startRevision) {
+        setUser(sessionUser ? toProfile(sessionUser) : null);
+      }
     } catch {
-      setUser(null);
+      if (authRevisionRef.current === startRevision) {
+        setUser(null);
+      }
     } finally {
-      setIsAuthLoading(false);
+      if (authRevisionRef.current === startRevision) {
+        setIsAuthLoading(false);
+      }
     }
   };
 
   const updateProfile = async (data: { name: string; phone?: string }): Promise<UserProfile> => {
     const updated = await authApi.updateProfile(data);
+    authRevisionRef.current += 1;
     const profile = toProfile(updated);
     setUser(profile);
     return profile;
@@ -179,36 +202,74 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const [isSyncingPrintrove, setIsSyncingPrintrove] = useState(false);
+  const lastCatalogFetchRef = useRef(0);
 
-  const refreshProducts = async () => {
-    setIsLoadingProducts(true);
+  const loadMergedCatalog = async (silent = false) => {
+    if (!silent) setIsLoadingProducts(true);
     try {
       const [shopifyLive, printroveLive] = await Promise.all([
         fetchShopifyProducts().catch(() => []),
         fetchPrintroveProducts().catch(() => []),
       ]);
 
-      // Merge Printrove live products & designs with Shopify catalog
-      // Printrove items are positioned at the beginning as flagship drops
-      const merged = [...(printroveLive || []), ...(shopifyLive || [])];
+      // Merge Printrove live products with Shopify catalog, deduplicating pushed items
       const seen = new Set<string>();
-      const unique = merged.filter((p) => {
-        if (!p || !p.id || seen.has(p.id)) return false;
-        seen.add(p.id);
-        return true;
-      });
+      const linkedShopifyIds = new Set<string>();
+      const linkedSkus = new Set<string>();
+      const unique: Product[] = [];
 
+      for (const p of printroveLive || []) {
+        if (!p || !p.id || seen.has(p.id)) continue;
+        seen.add(p.id);
+        const spid = (p as any).shopifyProductId;
+        if (spid) linkedShopifyIds.add(String(spid));
+        for (const v of p.variants || []) {
+          if (v.sku) linkedSkus.add(v.sku.trim().toLowerCase());
+        }
+        unique.push(p);
+      }
+
+      for (const p of shopifyLive || []) {
+        if (!p || !p.id || seen.has(p.id)) continue;
+        const matchesLinkedId = linkedShopifyIds.has(p.id);
+        const matchesTag = (p.styleTags || []).some((tag) =>
+          tag.toLowerCase().startsWith('printrove-product-')
+        );
+        const matchesSku = (p.variants || []).some(
+          (v) => v.sku && linkedSkus.has(v.sku.trim().toLowerCase())
+        );
+        if (matchesLinkedId || matchesTag || matchesSku) continue;
+        seen.add(p.id);
+        unique.push(p);
+      }
+
+      lastCatalogFetchRef.current = Date.now();
       setProducts(unique);
       setAICatalog(unique);
     } catch {
-      setProducts([]);
-      setAICatalog([]);
+      if (!silent) {
+        setProducts([]);
+        setAICatalog([]);
+      }
     } finally {
-      setIsLoadingProducts(false);
+      if (!silent) setIsLoadingProducts(false);
     }
   };
 
-  const syncPrintrove = async (): Promise<{ productsCount: number; designsCount: number } | null> => {
+  const refreshProducts = async () => {
+    await loadMergedCatalog(false);
+  };
+
+  const syncPrintrove = async (): Promise<{
+    productsCount: number;
+    designsCount: number;
+    stats?: {
+      newProductsCount: number;
+      updatedProductsCount: number;
+      unavailableProductsCount: number;
+      archivedProductsCount: number;
+    };
+  } | null> => {
     setIsSyncingPrintrove(true);
     try {
       const res = await syncPrintroveCatalog();
@@ -217,6 +278,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return {
           productsCount: res.productsCount ?? res.products.length,
           designsCount: res.designsCount ?? 0,
+          stats: res.stats,
         };
       }
       return null;
@@ -230,6 +292,24 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     refreshProducts();
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadMergedCatalog(true);
+      }
+    }, 120_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastCatalogFetchRef.current >= 45_000) {
+        loadMergedCatalog(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   useEffect(() => {
@@ -267,7 +347,8 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     selectedSize: string,
     selectedColor: string,
     quantity = 1,
-    explicitVariantId?: string
+    explicitVariantId?: string,
+    openDrawer = true
   ) => {
     // Find matching variant ID from product.variants
     const matchedVariant = product.variants?.find(
@@ -275,6 +356,9 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         v.size.toLowerCase() === selectedSize.toLowerCase() &&
         v.color.toLowerCase() === selectedColor.toLowerCase()
     );
+    if (matchedVariant && matchedVariant.available === false) {
+      return;
+    }
     const selectedVariantId = explicitVariantId || matchedVariant?.id || product.id;
 
     const cartItemId = `${product.id}-${selectedSize}-${selectedColor}`;
@@ -284,17 +368,34 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (existing) {
         return prev.map((item) =>
           item.cartItemId === cartItemId
-            ? { ...item, quantity: item.quantity + quantity, selectedVariantId }
+            ? {
+                ...item,
+                quantity: item.quantity + quantity,
+                selectedVariantId,
+                templateVariantId: matchedVariant?.templateVariantId ?? item.templateVariantId,
+                sku: matchedVariant?.sku ?? item.sku,
+              }
             : item
         );
       }
       return [
         ...prev,
-        { cartItemId, product, selectedSize, selectedColor, quantity, selectedVariantId },
+        {
+          cartItemId,
+          product,
+          selectedSize,
+          selectedColor,
+          quantity,
+          selectedVariantId,
+          templateVariantId: matchedVariant?.templateVariantId,
+          sku: matchedVariant?.sku,
+        },
       ];
     });
     
-    setIsCartOpen(true);
+    if (openDrawer) {
+      setIsCartOpen(true);
+    }
   };
 
   const removeFromCart = (cartItemId: string) => {

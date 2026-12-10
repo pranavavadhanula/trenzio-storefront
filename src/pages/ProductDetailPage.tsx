@@ -24,7 +24,8 @@ import {
   Search,
 } from 'lucide-react';
 import { SizingModal } from '../components/SizingModal';
-import { startRazorpayCheckout } from '../services/razorpay';
+import { ShippingCheckoutModal } from '../components/ShippingCheckoutModal';
+import { startRazorpayCheckout, ShippingDetails } from '../services/razorpay';
 
 const COLOR_IMAGE_MAP: Record<string, string> = {
   'Ash Grey': '/images/cutouts/ash-grey.png',
@@ -55,11 +56,20 @@ const SIZE_DETAILS: Record<string, { chest: string; length: string; fit: string;
 };
 
 export const ProductDetailPage: React.FC = () => {
-  const { id } = useParams<{ id: string }>();
+  const { id, '*': splat } = useParams<{ id?: string; '*'?: string }>();
   const navigate = useNavigate();
   const { products, addToCart, formatPrice, isWishlisted, toggleWishlist, setIsCartOpen, user } = useShop();
 
-  const product = products.find((p) => p.id === id) || products[0];
+  const decodedId = useMemo(() => {
+    const raw = id || splat || '';
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }, [id, splat]);
+
+  const product = products.find((p) => p.id === decodedId || p.handle === decodedId) || products[0];
 
   // Pick signature initial colorway (Black, Ivory, or first color)
   const initialColor = useMemo(() => {
@@ -98,6 +108,8 @@ export const ProductDetailPage: React.FC = () => {
   const [isSizeGuideOpen, setIsSizeGuideOpen] = useState(false);
   const [isAdded, setIsAdded] = useState(false);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [isShippingModalOpen, setIsShippingModalOpen] = useState(false);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState('');
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [activeGalleryIndex, setActiveGalleryIndex] = useState(0);
 
@@ -151,10 +163,18 @@ export const ProductDetailPage: React.FC = () => {
     setZoomScale((prev) => Math.min(4.0, Math.max(1.8, parseFloat((prev + delta).toFixed(1)))));
   };
 
-  // Sync initial color if product changes
+  // Sync initial color and pick first available variant if current selection is out of stock
   useEffect(() => {
     setSelectedColor(initialColor);
-  }, [initialColor]);
+    const variants = product?.variants || [];
+    if (variants.length > 0) {
+      const firstAvail = variants.find((v) => v.available !== false);
+      if (firstAvail) {
+        setSelectedColor(firstAvail.color);
+        setSelectedSize(firstAvail.size);
+      }
+    }
+  }, [product?.id, initialColor]);
 
   // Preload all color variants into browser cache
   useEffect(() => {
@@ -214,33 +234,79 @@ export const ProductDetailPage: React.FC = () => {
 
   const displayedImage = galleryImages[activeGalleryIndex] || colorMappedImage;
 
+  const matchedCurrentVariant = useMemo(() => {
+    const variants = product?.variants || [];
+    if (!variants.length) return null;
+    return (
+      variants.find(
+        (v) =>
+          v.color.toLowerCase() === activeColor.toLowerCase() &&
+          v.size.toLowerCase() === selectedSize.toLowerCase()
+      ) || null
+    );
+  }, [product?.variants, activeColor, selectedSize]);
+
+  const isSelectedVariantUnavailable = matchedCurrentVariant
+    ? matchedCurrentVariant.available === false
+    : product.inStock === false;
+  const activeDisplayPriceINR = matchedCurrentVariant?.priceINR || product.priceINR;
+
   const handleAdd = () => {
-    addToCart(product, selectedSize, selectedColor);
+    if (isSelectedVariantUnavailable) return;
+    addToCart(product, selectedSize, selectedColor, 1, matchedCurrentVariant?.id);
     setIsAdded(true);
     setIsCartOpen(true);
     setTimeout(() => setIsAdded(false), 2000);
   };
 
-  const handleBuyNow = async () => {
+  const handleBuyNow = () => {
+    if (isSelectedVariantUnavailable) return;
+    setCheckoutError(null);
+    setCheckoutIdempotencyKey(`chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    setIsShippingModalOpen(true);
+  };
+
+  const handleConfirmShippingAndPay = async (shippingDetails: ShippingDetails) => {
     setIsCheckingOut(true);
     setCheckoutError(null);
+    const matchedVariant = matchedCurrentVariant || product.variants?.find(
+      (v) =>
+        v.size.toLowerCase() === selectedSize.toLowerCase() &&
+        v.color.toLowerCase() === selectedColor.toLowerCase()
+    );
     try {
       const result = await startRazorpayCheckout({
         items: [
           {
             productId: product.id,
+            selectedVariantId: matchedVariant?.id,
+            templateVariantId: matchedVariant?.templateVariantId,
+            sku: matchedVariant?.sku,
+            source: product.source,
             name: product.name,
             size: selectedSize,
             color: selectedColor,
             quantity: 1,
-            unitPriceINR: product.priceINR,
+            unitPriceINR: matchedVariant?.priceINR || product.priceINR,
           },
         ],
-        customer: user ? { name: user.name, email: user.email, phone: user.phone } : undefined,
+        customer: {
+          name: shippingDetails.name || user?.name,
+          email: shippingDetails.email || user?.email,
+          phone: shippingDetails.phone || user?.phone,
+        },
+        shippingDetails,
+        idempotencyKey: checkoutIdempotencyKey,
       });
 
+      setIsShippingModalOpen(false);
+      const ptFlag = result.printrove?.printroveOrderNumber
+        ? `&printrove_order=${encodeURIComponent(result.printrove.printroveOrderNumber)}`
+        : result.printrove?.errorCode
+        ? `&printrove_pending=${encodeURIComponent(result.printrove.errorCode)}`
+        : '';
       navigate(
-        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}`
+        `/order-confirmed?payment_id=${encodeURIComponent(result.paymentId)}&order_id=${encodeURIComponent(result.publicOrderId || result.orderId)}&amount=${encodeURIComponent(String(result.amountINR))}${ptFlag}`
       );
     } catch (err: any) {
       if (err?.code !== 'PAYMENT_CANCELLED') {
@@ -465,7 +531,7 @@ export const ProductDetailPage: React.FC = () => {
             {/* Price */}
             <div className="mt-4 flex items-baseline gap-3">
               <span className="font-serif text-2xl sm:text-3xl font-semibold text-[#171717]">
-                {formatPrice(product.priceINR)}
+                {formatPrice(activeDisplayPriceINR)}
               </span>
               <span className="text-xs text-[#706B64]">
                 Inclusive of all taxes & express shipping
@@ -539,22 +605,37 @@ export const ProductDetailPage: React.FC = () => {
               {sortedSizes.map((size) => {
                 const isSelected = selectedSize.toUpperCase() === size.toUpperCase();
                 const detail = SIZE_DETAILS[size.toUpperCase()];
+                const sizeVariant = product.variants?.find(
+                  (v) =>
+                    v.color.toLowerCase() === activeColor.toLowerCase() &&
+                    v.size.toUpperCase() === size.toUpperCase()
+                );
+                const variantAvailable = sizeVariant ? sizeVariant.available !== false : product.inStock !== false;
                 return (
                   <button
                     key={size}
                     onClick={() => setSelectedSize(size)}
                     className={`py-2.5 px-3 text-xs uppercase tracking-wider font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center relative ${
-                      isSelected
+                      !variantAvailable
+                        ? isSelected
+                          ? 'bg-[#EAE6DF] text-[#706B64] border-[#171717] line-through'
+                          : 'bg-[#FAF8F5] text-[#8C867D] border-[#DDD8CE] opacity-65 line-through'
+                        : isSelected
                         ? 'bg-[#171717] text-white border-[#171717] ring-2 ring-[#171717] ring-offset-1 shadow-sm'
                         : 'bg-[#FFFFFF] text-[#171717] border-[#DDD8CE] hover:border-[#171717] hover:bg-[#FAF8F5]'
                     }`}
+                    title={variantAvailable ? `Size ${size}` : `${activeColor} / ${size} — Out of stock`}
                   >
                     <span>{size}</span>
-                    {detail && (
+                    {!variantAvailable ? (
+                      <span className="text-[9px] font-normal tracking-tight mt-0.5 text-red-700 no-underline">
+                        Sold out
+                      </span>
+                    ) : detail ? (
                       <span className={`text-[9px] font-normal tracking-tight mt-0.5 ${isSelected ? 'text-[#DDD8CE]' : 'text-[#8C867D]'}`}>
                         {detail.chest}
                       </span>
-                    )}
+                    ) : null}
                   </button>
                 );
               })}
@@ -570,10 +651,20 @@ export const ProductDetailPage: React.FC = () => {
                       {SIZE_DETAILS[selectedSize.toUpperCase()]?.fit || 'Calibrated Streetwear Fit'}
                     </span>
                   </span>
-                  <span className="inline-flex items-center gap-1 text-[11px] text-emerald-800 font-medium">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                    <span>{SIZE_DETAILS[selectedSize.toUpperCase()]?.stock || 'In Stock'}</span>
-                  </span>
+                  {isSelectedVariantUnavailable ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-red-700 font-medium">
+                      <AlertCircle className="w-3 h-3 text-red-600" />
+                      <span>
+                        Out of stock
+                        {matchedCurrentVariant?.restockDate ? ` (ETA ${matchedCurrentVariant.restockDate})` : ''}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-800 font-medium">
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                      <span>{SIZE_DETAILS[selectedSize.toUpperCase()]?.stock || 'In Stock'}</span>
+                    </span>
+                  )}
                 </div>
                 <div className="text-[11px] text-[#706B64] flex items-center justify-between border-t border-[#DDD8CE]/60 pt-1.5">
                   <span>
@@ -633,16 +724,23 @@ export const ProductDetailPage: React.FC = () => {
           <div className="pt-4 space-y-3">
             <button
               onClick={handleAdd}
-              className="w-full py-4 bg-[#171717] text-white hover:bg-[#333333] transition-colors text-xs uppercase tracking-[0.2em] font-medium flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+              disabled={isSelectedVariantUnavailable}
+              className="w-full py-4 bg-[#171717] text-white hover:bg-[#333333] disabled:bg-[#8C867D] disabled:cursor-not-allowed transition-colors text-xs uppercase tracking-[0.2em] font-medium flex items-center justify-center gap-2 cursor-pointer shadow-sm"
             >
               <ShoppingBag className="w-4 h-4" />
-              <span>{isAdded ? 'Added to Bag ✓' : 'Add to Shopping Bag'}</span>
+              <span>
+                {isSelectedVariantUnavailable
+                  ? 'Variant Out of Stock — Select Another'
+                  : isAdded
+                  ? 'Added to Bag ✓'
+                  : 'Add to Shopping Bag'}
+              </span>
             </button>
 
             <button
               onClick={handleBuyNow}
-              disabled={isCheckingOut}
-              className="w-full py-4 bg-[#FFFFFF] border border-[#171717] text-[#171717] hover:bg-[#F4F1EA] transition-colors text-xs uppercase tracking-[0.2em] font-medium flex items-center justify-center gap-2 cursor-pointer"
+              disabled={isCheckingOut || isSelectedVariantUnavailable}
+              className="w-full py-4 bg-[#FFFFFF] border border-[#171717] text-[#171717] hover:bg-[#F4F1EA] disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs uppercase tracking-[0.2em] font-medium flex items-center justify-center gap-2 cursor-pointer"
             >
               <span>{isCheckingOut ? 'Opening Secure Payment...' : 'Instant Secure Checkout'}</span>
               <ArrowRight className="w-4 h-4" />
@@ -860,6 +958,16 @@ export const ProductDetailPage: React.FC = () => {
       )}
 
       <SizingModal isOpen={isSizeGuideOpen} onClose={() => setIsSizeGuideOpen(false)} />
+      <ShippingCheckoutModal
+        isOpen={isShippingModalOpen}
+        onClose={() => setIsShippingModalOpen(false)}
+        onConfirm={handleConfirmShippingAndPay}
+        totalLabel={formatPrice(product.priceINR >= 2000 ? product.priceINR : product.priceINR + 150)}
+        itemCount={1}
+        initialUser={user}
+        isSubmitting={isCheckingOut}
+        externalError={checkoutError}
+      />
     </div>
   );
 };
