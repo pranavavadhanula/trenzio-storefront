@@ -126,6 +126,36 @@ export const ProductDetailPage: React.FC = () => {
   const [lightboxZoom, setLightboxZoom] = useState(150);
   const [lightboxPos, setLightboxPos] = useState({ x: 50, y: 50 });
   const imageContainerRef = useRef<HTMLDivElement>(null);
+  const lightboxZoomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const imageContainer = imageContainerRef.current;
+    if (!imageContainer) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.cancelable) event.preventDefault();
+      const delta = event.deltaY < 0 ? 0.3 : -0.3;
+      setZoomScale((prev) => Math.min(4.0, Math.max(1.8, parseFloat((prev + delta).toFixed(1)))));
+    };
+
+    imageContainer.addEventListener('wheel', handleWheel, { passive: false });
+    return () => imageContainer.removeEventListener('wheel', handleWheel);
+  }, [product?.id]);
+
+  useEffect(() => {
+    if (!isLightboxOpen) return;
+    const lightboxZoomElement = lightboxZoomRef.current;
+    if (!lightboxZoomElement) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.cancelable) event.preventDefault();
+      const delta = event.deltaY < 0 ? 25 : -25;
+      setLightboxZoom((prev) => Math.min(400, Math.max(100, prev + delta)));
+    };
+
+    lightboxZoomElement.addEventListener('wheel', handleWheel, { passive: false });
+    return () => lightboxZoomElement.removeEventListener('wheel', handleWheel);
+  }, [isLightboxOpen]);
 
   // Keyboard shortcut listener for Lightbox
   useEffect(() => {
@@ -158,13 +188,6 @@ export const ProductDetailPage: React.FC = () => {
 
     setLensPos({ left, top, width: lensW, height: lensH });
     setLensNorm({ x: normX, y: normY });
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    // Zoom in/out via mouse wheel just like Amazon
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.3 : -0.3;
-    setZoomScale((prev) => Math.min(4.0, Math.max(1.8, parseFloat((prev + delta).toFixed(1)))));
   };
 
   // Active color: hovered color takes precedence for instant live preview
@@ -380,7 +403,6 @@ export const ProductDetailPage: React.FC = () => {
             onMouseMove={handleMouseMove}
             onMouseEnter={() => setIsHoveringImage(true)}
             onMouseLeave={() => setIsHoveringImage(false)}
-            onWheel={handleWheel}
             onClick={() => setIsLightboxOpen(true)}
             className="relative aspect-[4/5] w-full bg-[#FFFFFF] border border-[#DDD8CE] overflow-hidden flex items-center justify-center p-6 sm:p-10 shadow-sm select-none group cursor-crosshair"
           >
@@ -861,17 +883,13 @@ export const ProductDetailPage: React.FC = () => {
 
           {/* Center Zoom Canvas */}
           <div
+            ref={lightboxZoomRef}
             className="flex-1 overflow-hidden relative flex items-center justify-center p-4 my-2"
             onMouseMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
               const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
               setLightboxPos({ x, y });
-            }}
-            onWheel={(e) => {
-              e.preventDefault();
-              const delta = e.deltaY < 0 ? 25 : -25;
-              setLightboxZoom((prev) => Math.min(400, Math.max(100, prev + delta)));
             }}
             onDoubleClick={() => setLightboxZoom((prev) => (prev > 100 ? 100 : 220))}
             style={{
