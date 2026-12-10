@@ -4,11 +4,11 @@ import { ArrowRight } from 'lucide-react';
 
 export const HeroEditorialBanner: React.FC = () => {
   return (
-    <section className="relative w-full select-none font-sans overflow-hidden bg-[#DDD8CE]">
+    <section className="relative w-full select-none font-sans overflow-hidden bg-[#641B2D]">
       <div className="relative w-full h-[620px] sm:h-[720px] lg:h-[820px] min-h-[75vh] overflow-hidden">
         {/* Full 4K Hero Model Image anchored to top to keep face, hair, and sunglasses completely visible */}
         <img
-          src="/images/hero_banner_4k.jpg"
+          src="/images/hero_banner_4k_burgundy.jpg"
           alt="TREVORI Editorial Campaign"
           className="absolute inset-0 w-full h-full object-cover object-[50%_0%] filter contrast-105"
         />
