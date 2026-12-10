@@ -60,7 +60,7 @@ export const VALID_COUPONS: Record<string, ValidCoupon> = {
     code: 'PREPAID100',
     type: 'flat',
     value: 100,
-    description: 'Flat ₹100 prepaid offer',
+    description: 'Prepaid coupon discount',
     minSubtotal: 1499,
   },
 };

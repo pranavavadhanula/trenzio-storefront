@@ -132,9 +132,9 @@ export const ContactPage: React.FC = () => {
     {
       id: 'offers-1',
       category: 'offers',
-      question: 'What offers and coupon codes are currently active?',
+      question: 'How do coupon codes work?',
       answer:
-        'Use code PREPAID100 for Flat ₹100 OFF on all prepaid/UPI orders above ₹1,499. You can also use code TREVORI200 for ₹200 OFF on eligible orders. Noir VIP members enjoy an automatic 15% privilege discount on all capsules.',
+        'Enter a valid coupon code at checkout to see any eligible discount applied to your order. Noir VIP members also receive their applicable membership benefits.',
       isPopular: true,
     },
 

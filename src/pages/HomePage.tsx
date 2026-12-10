@@ -2,7 +2,6 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Star, CheckCircle, Sparkles, Plus, Eye, ShoppingBag } from 'lucide-react';
 import { HeroEditorialBanner } from '../components/HeroEditorialBanner';
-import { TrevoriOfferTicketBanner } from '../components/TrevoriOfferTicketBanner';
 import { EditorialLooksScroll } from '../components/home/EditorialLooksScroll';
 import { ProductCard } from '../components/ProductCard';
 import { Glossy3DCard } from '../components/Glossy3DCard';
@@ -224,17 +223,12 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
       >
         <React.Suspense
           fallback={
-            <div className="h-[clamp(420px,64svh,calc(100svh-var(--trevori-nav-h,0px)))] sm:h-[calc(100svh-var(--trevori-nav-h,0px))] sm:min-h-[560px] w-full animate-pulse bg-[#06101a]" />
+            <div className="h-[clamp(420px,64svh,calc(100svh-var(--trevori-nav-h,0px)))] sm:h-[calc(100svh-var(--trevori-nav-h,0px))] sm:min-h-[560px] w-full animate-pulse bg-[#F4F1EA]" />
           }
         >
           <WardrobeExperience products={products} isLoading={isLoadingProducts} />
         </React.Suspense>
       </section>
-
-      {/* ------------------------------------------------------------- */}
-      {/* 2.2 TREVORI PRIVILEGE VOUCHER TICKET (EXCLUSIVE OFFER WITH GLOW) */}
-      {/* ------------------------------------------------------------- */}
-      <TrevoriOfferTicketBanner />
 
       {/* ------------------------------------------------------------- */}
       {/* 2.5 EDITORIAL LOOKS 3D SCROLL REEL */}
