@@ -377,6 +377,7 @@ body::-webkit-scrollbar {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-editorial-ticker,
   .auth-ken-burns,
   .auth-float-soft,
   .auth-light-sweep,

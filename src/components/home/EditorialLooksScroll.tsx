@@ -170,15 +170,23 @@ export const EditorialLooksScroll: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Kinetic 3D-Angled Scrolling Line / Marquee Ribbon */}
-      <div className="relative w-full my-6 select-none overflow-hidden py-3">
-        <div className="relative -rotate-1 skew-x-[-1.5deg] scale-[1.02] bg-[#171717] text-[#F4F1EA] py-3.5 shadow-2xl border-y border-[#B9AA96]/30 overflow-hidden">
-          <div className="animate-editorial-ticker flex items-center gap-8 whitespace-nowrap text-[11px] sm:text-xs font-mono uppercase tracking-[0.28em]">
-            {[...tickerItems, ...tickerItems].map((item, idx) => (
-              <span key={idx} className="flex items-center gap-6 shrink-0">
-                <span className="text-[#DDD8CE] font-light">{item}</span>
-                <span className="text-[#B9AA96] text-[9px]">✦</span>
-              </span>
+      {/* 2. Seamless horizontal editorial ticker */}
+      <div className="relative w-full my-6 select-none overflow-hidden">
+        <div className="relative w-full bg-[#171717] text-[#F4F1EA] py-3.5 shadow-2xl border-y border-[#B9AA96]/30 overflow-hidden">
+          <div className="animate-editorial-ticker flex items-center whitespace-nowrap text-[11px] sm:text-xs font-mono uppercase tracking-[0.28em]">
+            {[0, 1].map((copy) => (
+              <div
+                key={copy}
+                aria-hidden={copy === 1}
+                className="flex shrink-0 items-center gap-8 pr-8"
+              >
+                {tickerItems.map((item, idx) => (
+                  <span key={`${copy}-${idx}`} className="flex items-center gap-6 shrink-0">
+                    <span className="text-[#DDD8CE] font-light">{item}</span>
+                    <span className="text-[#B9AA96] text-[9px]">✦</span>
+                  </span>
+                ))}
+              </div>
             ))}
           </div>
         </div>
