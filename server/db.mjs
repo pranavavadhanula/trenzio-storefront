@@ -1,7 +1,7 @@
 /**
  * PostgreSQL access for TREVORI.
  *
- * Works with Neon, Supabase, or any hosted Postgres through DATABASE_URL.
+ * Works with Neon, Supabase, or any hosted Postgres through a server-only URL.
  * The schema is created lazily on first use, so no manual migration is needed.
  */
 import pg from 'pg';
@@ -10,26 +10,93 @@ const { Pool } = pg;
 
 let pool = null;
 let schemaPromise = null;
+const databaseIdentities = new WeakMap();
+
+const DATABASE_URL_KEYS = ['DATABASE_URL', 'POSTGRES_URL', 'POSTGRES_PRISMA_URL'];
+
+function configuredValue(env, key) {
+  const value = env?.[key];
+  return typeof value === 'string' && value.trim() ? value.trim() : '';
+}
+
+function configError(message) {
+  return new DatabaseNotConfiguredError(message);
+}
 
 export class DatabaseNotConfiguredError extends Error {
-  constructor(message = 'Database is not configured. Set DATABASE_URL on the server.') {
+  constructor(message = 'Database is not configured for this environment.') {
     super(message);
     this.name = 'DatabaseNotConfiguredError';
     this.status = 503;
   }
 }
 
-export function getDatabaseUrl() {
-  return (
-    process.env.DATABASE_URL ||
-    process.env.POSTGRES_URL ||
-    process.env.POSTGRES_PRISMA_URL ||
-    ''
-  );
+export function getDatabaseUrl(env = process.env) {
+  const previewUrl = configuredValue(env, 'PREVIEW_DATABASE_URL');
+  const productionUrl = configuredValue(env, 'DATABASE_URL');
+  const aliases = DATABASE_URL_KEYS.slice(1)
+    .map((key) => [key, configuredValue(env, key)])
+    .filter(([, value]) => value);
+
+  if (env?.VERCEL_ENV === 'preview') {
+    if (!previewUrl) {
+      throw configError('Preview database is not configured. Set PREVIEW_DATABASE_URL in the Vercel Preview environment.');
+    }
+    if (DATABASE_URL_KEYS.some((key) => configuredValue(env, key))) {
+      throw configError('Conflicting database configuration in Preview. Remove DATABASE_URL, POSTGRES_URL, and POSTGRES_PRISMA_URL; Preview accepts PREVIEW_DATABASE_URL only.');
+    }
+    return previewUrl;
+  }
+
+  if (env?.VERCEL_ENV === 'production') {
+    if (previewUrl) {
+      throw configError('Conflicting database configuration in Production. Remove PREVIEW_DATABASE_URL.');
+    }
+    if (!productionUrl) {
+      throw configError('Production database is not configured. Set DATABASE_URL in the Vercel Production environment.');
+    }
+    if (aliases.some(([, value]) => value !== productionUrl)) {
+      throw configError('Conflicting database URLs in Production. Configure DATABASE_URL and any PostgreSQL aliases with the same Production database, or remove the aliases.');
+    }
+    return productionUrl;
+  }
+
+  // Preserve the existing local-development/test aliases. These aliases are
+  // deliberately unavailable to deployed Preview and Production selection.
+  return productionUrl || aliases[0]?.[1] || '';
 }
 
-export function isDatabaseConfigured() {
-  return Boolean(getDatabaseUrl());
+export function isDatabaseConfigured(env = process.env) {
+  return Boolean(getDatabaseUrl(env));
+}
+
+/** Query the identity PostgreSQL actually assigned to this connection. */
+export async function verifyDatabaseIdentity(client) {
+  let row;
+  try {
+    const result = await client.query(
+      'SELECT current_database() AS database_name, current_user AS database_role'
+    );
+    row = result?.rows?.[0];
+  } catch {
+    throw configError('Database identity verification failed; database access was blocked.');
+  }
+
+  const databaseName = typeof row?.database_name === 'string' ? row.database_name.trim() : '';
+  const databaseRole = typeof row?.database_role === 'string' ? row.database_role.trim() : '';
+  if (!databaseName || !databaseRole) {
+    throw configError('Database identity verification returned incomplete metadata; database access was blocked.');
+  }
+
+  const identity = Object.freeze({ databaseName, databaseRole });
+  databaseIdentities.set(client, identity);
+  return { ...identity };
+}
+
+/** Return sanitized identity metadata for an already verified connection. */
+export function getVerifiedDatabaseIdentity(client) {
+  const identity = databaseIdentities.get(client);
+  return identity ? { ...identity } : null;
 }
 
 export function getPool() {
@@ -47,10 +114,15 @@ export function getPool() {
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
       ssl: isLocal ? false : { rejectUnauthorized: false },
+      // pg-pool awaits onConnect before exposing a newly created client, so
+      // every query/transaction path is identity-checked before application SQL.
+      onConnect: verifyDatabaseIdentity,
     });
 
-    pool.on('error', (err) => {
-      console.error('[db] idle client error:', err.message);
+    pool.on('error', () => {
+      // Driver errors can contain deployment/network details; keep diagnostics
+      // free of connection strings and provider-specific error text.
+      console.error('[db] idle client error');
     });
   }
 
