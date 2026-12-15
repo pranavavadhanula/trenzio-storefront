@@ -45,6 +45,7 @@ test('customer catalog rejects Shopify products with invalid price, image, varia
 
 test('Shopify product routes never fall back to a GraphQL ID', () => {
   assert.equal(getProductRoutePath({ ...validProduct, handle: undefined }), '');
+  assert.equal(resolveProductByRoute([validProduct], validProduct.id), undefined);
 });
 
 test('homepage catalog state waits for initial products instead of showing an empty state', () => {

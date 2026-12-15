@@ -13,7 +13,7 @@
  */
 
 import { fetchLiveShopifyCatalog } from './shopify.mjs';
-import { isCustomerReadyShopifyProduct } from '../src/services/productCatalog.mjs';
+import { getProductRoutePath, isCustomerReadyShopifyProduct } from '../src/services/productCatalog.mjs';
 import { fetchPrintroveStoreProducts } from './printrove.mjs';
 import { getSession } from './auth.mjs';
 import { isDatabaseConfigured, query } from './db.mjs';
@@ -665,7 +665,7 @@ function summarizeCatalogForPrompt(products, meta) {
   };
 }
 
-function slimProductForTool(product) {
+export function slimProductForTool(product) {
   return {
     id: product.id,
     source: product.source,
@@ -683,7 +683,7 @@ function slimProductForTool(product) {
       .map((v) => ({ color: v.color, size: v.size, priceINR: v.priceINR })),
     fabric: product.fabric,
     description: product.fitDescription?.slice(0, 160),
-    url: `/products/${encodeURIComponent(product.id)}`,
+    url: getProductRoutePath(product),
   };
 }
 

@@ -10,7 +10,11 @@ export function resolveProductByRoute(products, routeValue) {
   let key = String(routeValue || '');
   try { key = decodeURIComponent(key); } catch { /* Keep the original route value. */ }
   return (Array.isArray(products) ? products : [])
-    .find((product) => product && (product.handle === key || product.id === key));
+    .find((product) => product && (
+      product.source === 'shopify'
+        ? product.handle === key
+        : product.handle === key || product.id === key
+    ));
 }
 
 export function getCatalogRenderState(isLoading, products) {
