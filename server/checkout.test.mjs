@@ -12,6 +12,7 @@ import {
   resolveShopifyCheckoutLine,
 } from './shopify.mjs';
 import { handleApiRequest } from './apiRouter.mjs';
+import { getProductRoutePath } from '../src/services/productCatalog.mjs';
 
 const paymentInput = { orderId: 'order_test_1', paymentId: 'pay_test_1', signature: 'valid' };
 const pendingOrder = { id: 'TRV-test', total_inr: 2499, currency: 'INR', status: 'pending', razorpay_payment_id: null };
@@ -96,7 +97,10 @@ test('Shopify checkout ignores frontend price and resolves authoritative variant
     id: 'gid://shopify/ProductVariant/22', title: 'M / Walnut', sku: 'SKU22',
     price: { amount: '2499', currencyCode: 'INR' }, availableForSale: true,
     quantityAvailable: 3, selectedOptions: [{ name: 'Size', value: 'M' }, { name: 'Color', value: 'Walnut' }],
-    product: { id: 'gid://shopify/Product/11', title: 'Trevori Tee' },
+    product: {
+      id: 'gid://shopify/Product/11', title: 'Trevori Tee', handle: 'trevori-tee', availableForSale: true,
+      images: { edges: [{ node: { url: 'https://cdn.shopify.com/trevori-tee.jpg' } }] },
+    },
   } } }), { status: 200 });
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -134,6 +138,71 @@ test('Shopify checkout rejects a variant belonging to another product', async (t
   await assert.rejects(() => resolveShopifyCheckoutLine({
     productId: 'gid://shopify/Product/11', selectedVariantId: 'gid://shopify/ProductVariant/22', quantity: 1,
   }), /could not be verified/);
+});
+
+test('Shopify checkout rejects products without a handle, availability, or required image', async (t) => {
+  const previousDomain = process.env.SHOPIFY_STORE_DOMAIN;
+  const previousToken = process.env.SHOPIFY_STOREFRONT_TOKEN;
+  process.env.SHOPIFY_STORE_DOMAIN = 'trevori-test.myshopify.com';
+  process.env.SHOPIFY_STOREFRONT_TOKEN = 'test-token-only';
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (previousDomain === undefined) delete process.env.SHOPIFY_STORE_DOMAIN;
+    else process.env.SHOPIFY_STORE_DOMAIN = previousDomain;
+    if (previousToken === undefined) delete process.env.SHOPIFY_STOREFRONT_TOKEN;
+    else process.env.SHOPIFY_STOREFRONT_TOKEN = previousToken;
+  });
+
+  const invalidProducts = [
+    { id: 'gid://shopify/Product/11', title: 'Tee', handle: '', availableForSale: true, images: { edges: [{ node: { url: 'https://cdn.shopify.com/tee.jpg' } }] } },
+    { id: 'gid://shopify/Product/11', title: 'Tee', handle: 'tee', availableForSale: false, images: { edges: [{ node: { url: 'https://cdn.shopify.com/tee.jpg' } }] } },
+    { id: 'gid://shopify/Product/11', title: 'Tee', handle: 'tee', availableForSale: true, images: { edges: [] } },
+  ];
+  for (const product of invalidProducts) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: { node: {
+      id: 'gid://shopify/ProductVariant/22', title: 'M', sku: 'SKU22',
+      price: { amount: '2499', currencyCode: 'INR' }, availableForSale: true,
+      selectedOptions: [{ name: 'Size', value: 'M' }], product,
+    } } }), { status: 200 });
+    await assert.rejects(() => resolveShopifyCheckoutLine({
+      productId: 'gid://shopify/Product/11', selectedVariantId: 'gid://shopify/ProductVariant/22', quantity: 1,
+    }), /incomplete/);
+  }
+});
+
+test('Shopify checkout rejects zero-priced and unavailable variants', async (t) => {
+  const previousDomain = process.env.SHOPIFY_STORE_DOMAIN;
+  const previousToken = process.env.SHOPIFY_STOREFRONT_TOKEN;
+  process.env.SHOPIFY_STORE_DOMAIN = 'trevori-test.myshopify.com';
+  process.env.SHOPIFY_STOREFRONT_TOKEN = 'test-token-only';
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (previousDomain === undefined) delete process.env.SHOPIFY_STORE_DOMAIN;
+    else process.env.SHOPIFY_STORE_DOMAIN = previousDomain;
+    if (previousToken === undefined) delete process.env.SHOPIFY_STOREFRONT_TOKEN;
+    else process.env.SHOPIFY_STOREFRONT_TOKEN = previousToken;
+  });
+
+  const baseVariant = {
+    id: 'gid://shopify/ProductVariant/22', title: 'M', sku: 'SKU22',
+    price: { amount: '1299', currencyCode: 'INR' }, availableForSale: true,
+    selectedOptions: [{ name: 'Size', value: 'M' }],
+    product: {
+      id: 'gid://shopify/Product/11', title: 'Trevori Tee', handle: 'trevori-tee', availableForSale: true,
+      images: { edges: [{ node: { url: 'https://cdn.shopify.com/trevori-tee.jpg' } }] },
+    },
+  };
+  for (const variant of [
+    { ...baseVariant, price: { amount: '0.00', currencyCode: 'INR' } },
+    { ...baseVariant, availableForSale: false },
+  ]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: { node: variant } }), { status: 200 });
+    await assert.rejects(() => resolveShopifyCheckoutLine({
+      productId: 'gid://shopify/Product/11', selectedVariantId: 'gid://shopify/ProductVariant/22', quantity: 1,
+    }));
+  }
 });
 
 test('getShopifyConfig fails closed with missing env var names and zero leaked secrets', (t) => {
@@ -478,6 +547,15 @@ test('/api/products returns the mapped Shopify products, collections and operati
             id: 'gid://shopify/Collection/api-1', handle: 'basics', title: 'Basics',
           } }] },
           images: { edges: [{ node: { url: 'https://cdn.shopify.com/api-shirt.jpg' } }] },
+        } }, { node: {
+          id: 'gid://shopify/Product/invalid-1', handle: 'sleeve-t-shirt', title: 'Sleeve T-Shirt',
+          productType: 'T-Shirts', tags: [], availableForSale: true, totalInventory: 999,
+          variants: { pageInfo: { hasNextPage: false, endCursor: null }, edges: [{ node: {
+            id: 'gid://shopify/ProductVariant/invalid-1', title: 'Free Size', price: { amount: '0.00', currencyCode: 'INR' },
+            availableForSale: true, quantityAvailable: 999, selectedOptions: [{ name: 'Size', value: 'Free Size' }],
+          } }] },
+          collections: { pageInfo: { hasNextPage: false, endCursor: null }, edges: [] },
+          images: { edges: [] },
         } }],
       } } }), { status: 200 });
     }
@@ -516,6 +594,16 @@ test('/api/products returns the mapped Shopify products, collections and operati
   assert.equal(body.meta.shopifyConfigured, true);
   assert.equal(body.meta.shopifyOperational, true);
   assert.equal(body.meta.shopifyCount, 1);
+  assert.equal(body.meta.shopifyRejectedCount, 1);
+  assert.deepEqual(body.products.map((product) => product.handle), ['api-shirt']);
+
+  assert.equal(getProductRoutePath(body.products[0]), '/products/api-shirt');
+  req.url = '/api/index?__apiPath=products/api-shirt';
+  req.query = { __apiPath: 'products/api-shirt' };
+  await vercelApiHandler(req, res);
+  const detail = JSON.parse(rawBody);
+  assert.equal(statusCode, 200);
+  assert.equal(detail.product.handle, 'api-shirt');
 });
 
 test('fetchLiveShopifyCatalog never caches temporary failures and recovers when Shopify returns 200', async (t) => {

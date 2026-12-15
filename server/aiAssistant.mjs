@@ -13,6 +13,7 @@
  */
 
 import { fetchLiveShopifyCatalog } from './shopify.mjs';
+import { isCustomerReadyShopifyProduct } from '../src/services/productCatalog.mjs';
 import { fetchPrintroveStoreProducts } from './printrove.mjs';
 import { getSession } from './auth.mjs';
 import { isDatabaseConfigured, query } from './db.mjs';
@@ -127,6 +128,9 @@ export async function getLiveServerCatalog(forceRefresh = false, { req } = {}) {
   const linkedShopifyIds = new Set();
   const linkedSkus = new Set();
   const combined = [];
+  let shopifyCustomerProductCount = 0;
+  const rawShopifyProducts = Array.isArray(shopifyResult.products) ? shopifyResult.products : [];
+  const customerReadyShopifyProducts = rawShopifyProducts.filter(isCustomerReadyShopifyProduct);
 
   for (const raw of printroveProducts || []) {
     const clean = sanitizeCatalogItem(raw);
@@ -141,7 +145,7 @@ export async function getLiveServerCatalog(forceRefresh = false, { req } = {}) {
     combined.push(clean);
   }
 
-  for (const raw of shopifyResult.products || []) {
+  for (const raw of customerReadyShopifyProducts) {
     const clean = sanitizeCatalogItem(raw);
     if (!clean || seenIds.has(clean.id)) continue;
 
@@ -157,6 +161,7 @@ export async function getLiveServerCatalog(forceRefresh = false, { req } = {}) {
 
     seenIds.add(clean.id);
     combined.push(clean);
+    shopifyCustomerProductCount += 1;
   }
 
   return {
@@ -164,7 +169,8 @@ export async function getLiveServerCatalog(forceRefresh = false, { req } = {}) {
     collections: Array.isArray(shopifyResult.collections) ? shopifyResult.collections : [],
     meta: {
       totalCount: combined.length,
-      shopifyCount: (shopifyResult.products || []).length,
+      shopifyCount: shopifyCustomerProductCount,
+      shopifyRejectedCount: rawShopifyProducts.length - customerReadyShopifyProducts.length,
       shopifyConfigured: Boolean(shopifyResult.configured),
       shopifyOperational: Boolean(shopifyResult.configured && !shopifyResult.error),
       shopifyStatus: shopifyResult.status ?? null,

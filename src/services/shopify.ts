@@ -1,4 +1,5 @@
 import { Product } from '../types';
+import { isCustomerReadyShopifyProduct } from './productCatalog.mjs';
 
 const SHOPIFY_PROXY_PATH = '/api/shopify/graphql';
 const SHOPIFY_CHECKOUT_PATH = '/api/shopify/checkout';
@@ -196,8 +197,10 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
 
     const liveProducts = res.products.edges.map(({ node }) => {
       const variantNodes = node.variants.edges.map((e) => e.node);
-      const firstAvailable = variantNodes.find((v) => v.availableForSale) || variantNodes[0];
-      const rawPrice = firstAvailable ? parseFloat(firstAvailable.price.amount) : 0;
+      const firstAvailable = variantNodes.find((v) =>
+        v.availableForSale && v.price.currencyCode === 'INR' && Number(v.price.amount) > 0
+      ) || variantNodes.find((v) => v.price.currencyCode === 'INR' && Number(v.price.amount) > 0);
+      const rawPrice = firstAvailable ? Number(firstAvailable.price.amount) : 0;
       const images = node.images.edges.map((e) => e.node.url).filter(Boolean);
 
       const colorMap = new Map<string, { name: string; hex: string }>();
@@ -224,7 +227,9 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
           id: v.id,
           color: colorName,
           size: sizeName,
-          priceINR: parseFloat(v.price.amount) || rawPrice,
+          priceINR: v.price.currencyCode === 'INR' && Number(v.price.amount) > 0
+            ? Number(v.price.amount)
+            : 0,
           available: v.availableForSale,
           quantityAvailable: v.quantityAvailable ?? null,
           mockupFront: v.image?.url || undefined,
@@ -249,7 +254,7 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
         ? 'Men'
         : 'Unisex';
 
-      const fallbackImg = images[0] || '/images/products/black.png';
+      const primaryImage = images[0] || '';
 
       return {
         id: node.id,
@@ -261,14 +266,14 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
         gender,
         priceINR: rawPrice > 0 ? rawPrice : 0,
         images: {
-          primary: fallbackImg,
-          secondary: images[1] || fallbackImg,
-          detail: images[2] || images[1] || fallbackImg,
+          primary: primaryImage,
+          secondary: images[1] || primaryImage,
+          detail: images[2] || images[1] || primaryImage,
         },
         colors: Array.from(colorMap.values()),
         sizes: Array.from(sizeSet),
-        fabric: node.tags.find((t) => t.toLowerCase().includes('cotton') || t.toLowerCase().includes('terry') || t.toLowerCase().includes('linen')) || 'Shopify Verified Garment',
-        fitDescription: node.description || 'Live item synced from Shopify store.',
+        fabric: node.tags.find((t) => t.toLowerCase().includes('cotton') || t.toLowerCase().includes('terry') || t.toLowerCase().includes('linen')) || '',
+        fitDescription: node.description || '',
         modelMeasurements: '',
         inStock: isInStock,
         stockCount: computedStockCount,
@@ -285,7 +290,7 @@ export async function fetchShopifyProducts(): Promise<Product[]> {
     });
 
     // Return ONLY live products connected from Shopify — zero mock/demo items
-    return liveProducts;
+    return liveProducts.filter(isCustomerReadyShopifyProduct);
   } catch {
     return [];
   }

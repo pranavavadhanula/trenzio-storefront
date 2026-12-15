@@ -2,6 +2,7 @@ import React from 'react';
 import { Search, X, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
+import { getProductRoutePath } from '../services/productCatalog.mjs';
 
 export const SearchModal: React.FC = () => {
   const { products, isSearchOpen, setIsSearchOpen, formatPrice, searchQuery, setSearchQuery } = useShop();
@@ -79,7 +80,7 @@ export const SearchModal: React.FC = () => {
               {results.map((product) => (
                 <Link
                   key={product.id}
-                  to={`/products/${product.id}`}
+                  to={getProductRoutePath(product)}
                   onClick={() => setIsSearchOpen(false)}
                   className="group p-3 bg-[#FFFFFF] border border-[#DDD8CE] hover:border-[#171717] transition-all flex flex-col justify-between"
                 >

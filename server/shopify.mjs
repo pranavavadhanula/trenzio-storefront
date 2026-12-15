@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import { ensureSchema, isDatabaseConfigured, query as dbQuery } from './db.mjs';
 import { getTrustedShopifyBuyerIp } from './shopifyBuyerIp.mjs';
+import { isCustomerReadyShopifyProduct } from '../src/services/productCatalog.mjs';
 
 const DEFAULT_API_VERSION = '2026-10';
 const MAX_LINE_ITEMS = 100;
@@ -478,7 +479,13 @@ const GET_CHECKOUT_VARIANT_QUERY = `
         availableForSale
         quantityAvailable
         selectedOptions { name value }
-        product { id title }
+        product {
+          id
+          title
+          handle
+          availableForSale
+          images(first: 1) { edges { node { url } } }
+        }
       }
     }
   }
@@ -501,6 +508,12 @@ export async function resolveShopifyCheckoutLine(item, { req } = {}) {
   }
   if (!variant.availableForSale || (Number.isFinite(variant.quantityAvailable) && variant.quantityAvailable < item.quantity)) {
     throw new ShopifyRequestError('This product variant is no longer available in the requested quantity.', 409);
+  }
+  const productImageUrl = variant.product?.images?.edges?.[0]?.node?.url;
+  let hasValidProductImage = false;
+  try { hasValidProductImage = new URL(productImageUrl).protocol === 'https:'; } catch { /* Missing or malformed image. */ }
+  if (!variant.product?.handle || variant.product.availableForSale !== true || !hasValidProductImage) {
+    throw new ShopifyRequestError('This product is incomplete and cannot currently be checked out.', 409);
   }
   const amount = Number(variant.price?.amount);
   if (!Number.isSafeInteger(amount) || amount <= 0 || variant.price?.currencyCode !== 'INR') {

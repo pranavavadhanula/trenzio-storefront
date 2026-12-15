@@ -3,6 +3,7 @@ import { Plus, Heart, Check } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Product } from '../types';
 import { useShop } from '../context/ShopContext';
+import { getProductRoutePath, isCustomerReadyShopifyProduct } from '../services/productCatalog.mjs';
 
 interface ProductCardProps {
   product: Product;
@@ -82,6 +83,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const activeColor = hoveredColor || selectedColor;
 
   const isSaved = isWishlisted(product.id);
+  if (product.source === 'shopify' && !isCustomerReadyShopifyProduct(product)) return null;
 
   // Dynamic image resolution based on active color
   const variantForColor = product.variants?.find(
@@ -92,9 +94,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
   const basePrimary =
     colorMockupFront ||
-    (product.id.startsWith('printrove-')
+    (product.source === 'shopify'
+      ? product.images.primary
+      : product.id.startsWith('printrove-')
       ? product.images.primary
       : COLOR_IMAGE_MAP[activeColor] || product.images.primary);
+  const productRoute = getProductRoutePath(product);
 
   const secondaryImage =
     colorMockupBack ||
@@ -156,7 +161,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       >
         {/* Primary Click Link & Image Frame */}
         <Link
-          to={`/products/${product.id}`}
+          to={productRoute}
           className="absolute inset-0 flex items-center justify-center p-2 sm:p-3 z-0"
           title={`View ${product.name} in ${activeColor}`}
         >
@@ -286,7 +291,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
           {/* Product Name */}
           <Link
-            to={`/products/${product.id}`}
+            to={productRoute}
             className="text-sm font-medium text-[#171717] hover:text-[#B9AA96] transition-colors line-clamp-1 block tracking-tight"
           >
             {product.name}

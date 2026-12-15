@@ -28,6 +28,7 @@ import { AIStylistPage } from './pages/AIStylistPage';
 import { authApi, ApiError } from './services/authClient';
 import { consumeGoogleOAuthState } from './services/googleOAuthState.mjs';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
+import { getProductRoutePath, resolveProductByRoute } from './services/productCatalog.mjs';
 
 // Trevori AI Personal Stylist Floating Widget
 import { TrevoriAIWidget } from './components/ai/TrevoriAIWidget';
@@ -60,8 +61,6 @@ function CanonicalMetadata() {
   const { products } = useShop();
 
   useEffect(() => {
-    // Do not collapse interior slashes: Shopify product IDs are GIDs such as
-    // `gid://shopify/Product/...` and the product route accepts that full ID.
     const cleanPath = pathname.replace(/\/$/, '') || '/';
     const productAlias = cleanPath.match(/^\/product\/(.+)$/);
     let canonicalPath = cleanPath === '/lookbook'
@@ -91,9 +90,9 @@ function CanonicalMetadata() {
     } else if (productRoute) {
       let id = productRoute[1];
       try { id = decodeURIComponent(id); } catch { /* retain the encoded route segment */ }
-      activeProduct = products.find((item) => item.id === id || item.handle === id);
+      activeProduct = resolveProductByRoute(products, id);
       if (activeProduct) {
-        canonicalPath = `/products/${encodeURIComponent(activeProduct.handle || activeProduct.id)}`;
+        canonicalPath = getProductRoutePath(activeProduct);
       }
       title = activeProduct ? `${activeProduct.seoTitle || activeProduct.name} | Trevori` : 'Shop Trevori | Contemporary Streetwear';
       description = activeProduct?.seoDescription || activeProduct?.fitDescription ||

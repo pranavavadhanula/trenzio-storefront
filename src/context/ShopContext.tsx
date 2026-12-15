@@ -5,6 +5,7 @@ import { fetchShopifyProducts } from '../services/shopify';
 import { fetchPrintroveProducts, syncPrintroveCatalog } from '../services/printrove';
 import { setAICatalog } from '../services/aiEngine';
 import { authApi, AuthUser } from '../services/authClient';
+import { createSingleFlight, isCustomerReadyShopifyProduct } from '../services/productCatalog.mjs';
 
 interface ShopContextType {
   products: Product[];
@@ -227,92 +228,99 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [isSyncingPrintrove, setIsSyncingPrintrove] = useState(false);
   const lastCatalogFetchRef = useRef(0);
+  const catalogRequestRef = useRef(createSingleFlight<void>());
 
-  const loadMergedCatalog = async (silent = false, force = false) => {
-    if (!silent) setIsLoadingProducts(true);
-    try {
-      // Load the merged Printrove + Shopify catalog from the server endpoint first
-      // so missing or unavailable Shopify store config degrades cleanly via Printrove
-      // without firing redundant failing /api/shopify/graphql browser requests.
+  const loadMergedCatalog = (silent = false, force = false): Promise<void> =>
+    catalogRequestRef.current(async () => {
+      if (!silent) setIsLoadingProducts(true);
       try {
-        const endpoint = force ? '/api/products?refresh=true' : '/api/products';
-        const response = await fetch(endpoint, {
-          headers: { Accept: 'application/json' },
-        });
-        if (response.ok) {
-          const data = await response.json();
-          if (Array.isArray(data?.products)) {
-            lastCatalogFetchRef.current = Date.now();
-            setProducts(data.products);
-            setShopifyCollections(collectShopifyCollections(data.collections, data.products));
-            setAICatalog(data.products);
-            const meta = data?.meta;
-            if (meta?.shopifyOperational === false) {
-              setCatalogNotice('The Shopify catalogue is temporarily unavailable. Please try again shortly.');
-            } else if (meta?.shopifyOperational === true && Number(meta.shopifyCount) === 0) {
-              setCatalogNotice('No published Shopify products are available yet.');
-            } else {
-              setCatalogNotice(null);
+        // Load the merged Printrove + Shopify catalog from the server endpoint first
+        // so missing or unavailable Shopify store config degrades cleanly via Printrove
+        // without firing redundant failing /api/shopify/graphql browser requests.
+        try {
+          const endpoint = force ? '/api/products?refresh=true' : '/api/products';
+          const response = await fetch(endpoint, {
+            headers: { Accept: 'application/json' },
+          });
+          if (response.ok) {
+            const data = await response.json();
+            if (Array.isArray(data?.products)) {
+              lastCatalogFetchRef.current = Date.now();
+              const customerProducts = data.products.filter((product: Product) =>
+                product?.source !== 'shopify' || isCustomerReadyShopifyProduct(product)
+              );
+              setProducts(customerProducts);
+              setShopifyCollections(collectShopifyCollections(data.collections, customerProducts));
+              setAICatalog(customerProducts);
+              const meta = data?.meta;
+              if (meta?.shopifyOperational === false) {
+                setCatalogNotice('The Shopify catalogue is temporarily unavailable. Please try again shortly.');
+              } else if (meta?.shopifyOperational === true && Number(meta.shopifyCount) === 0 && Number(meta.shopifyRejectedCount) > 0) {
+                setCatalogNotice('Shopify products need a valid INR price, product image, and available variants before they can be shown.');
+              } else if (meta?.shopifyOperational === true && Number(meta.shopifyCount) === 0) {
+                setCatalogNotice('No published Shopify products are available yet.');
+              } else {
+                setCatalogNotice(null);
+              }
+              return;
             }
-            return;
           }
+        } catch {
+          // Fall through to legacy separate catalog endpoints
         }
+
+        const [shopifyLive, printroveLive] = await Promise.all([
+          fetchShopifyProducts().catch(() => []),
+          fetchPrintroveProducts().catch(() => []),
+        ]);
+
+        // Merge Printrove live products with Shopify catalog, deduplicating pushed items
+        const seen = new Set<string>();
+        const linkedShopifyIds = new Set<string>();
+        const linkedSkus = new Set<string>();
+        const unique: Product[] = [];
+
+        for (const p of printroveLive || []) {
+          if (!p || !p.id || seen.has(p.id)) continue;
+          seen.add(p.id);
+          const spid = (p as any).shopifyProductId;
+          if (spid) linkedShopifyIds.add(String(spid));
+          for (const v of p.variants || []) {
+            if (v.sku) linkedSkus.add(v.sku.trim().toLowerCase());
+          }
+          unique.push(p);
+        }
+
+        for (const p of shopifyLive || []) {
+          if (!p || !p.id || seen.has(p.id) || !isCustomerReadyShopifyProduct(p)) continue;
+          const matchesLinkedId = linkedShopifyIds.has(p.id);
+          const matchesTag = (p.styleTags || []).some((tag) =>
+            tag.toLowerCase().startsWith('printrove-product-')
+          );
+          const matchesSku = (p.variants || []).some(
+            (v) => v.sku && linkedSkus.has(v.sku.trim().toLowerCase())
+          );
+          if (matchesLinkedId || matchesTag || matchesSku) continue;
+          seen.add(p.id);
+          unique.push(p);
+        }
+
+        lastCatalogFetchRef.current = Date.now();
+        setProducts(unique);
+        setShopifyCollections(collectShopifyCollections(undefined, unique));
+        setAICatalog(unique);
+        setCatalogNotice(unique.length ? null : 'The catalogue could not be loaded. Please try again shortly.');
       } catch {
-        // Fall through to legacy separate catalog endpoints
-      }
-
-      const [shopifyLive, printroveLive] = await Promise.all([
-        fetchShopifyProducts().catch(() => []),
-        fetchPrintroveProducts().catch(() => []),
-      ]);
-
-      // Merge Printrove live products with Shopify catalog, deduplicating pushed items
-      const seen = new Set<string>();
-      const linkedShopifyIds = new Set<string>();
-      const linkedSkus = new Set<string>();
-      const unique: Product[] = [];
-
-      for (const p of printroveLive || []) {
-        if (!p || !p.id || seen.has(p.id)) continue;
-        seen.add(p.id);
-        const spid = (p as any).shopifyProductId;
-        if (spid) linkedShopifyIds.add(String(spid));
-        for (const v of p.variants || []) {
-          if (v.sku) linkedSkus.add(v.sku.trim().toLowerCase());
+        if (!silent) {
+          setProducts([]);
+          setShopifyCollections([]);
+          setAICatalog([]);
         }
-        unique.push(p);
+        setCatalogNotice('The catalogue could not be loaded. Please try again shortly.');
+      } finally {
+        if (!silent) setIsLoadingProducts(false);
       }
-
-      for (const p of shopifyLive || []) {
-        if (!p || !p.id || seen.has(p.id)) continue;
-        const matchesLinkedId = linkedShopifyIds.has(p.id);
-        const matchesTag = (p.styleTags || []).some((tag) =>
-          tag.toLowerCase().startsWith('printrove-product-')
-        );
-        const matchesSku = (p.variants || []).some(
-          (v) => v.sku && linkedSkus.has(v.sku.trim().toLowerCase())
-        );
-        if (matchesLinkedId || matchesTag || matchesSku) continue;
-        seen.add(p.id);
-        unique.push(p);
-      }
-
-      lastCatalogFetchRef.current = Date.now();
-      setProducts(unique);
-      setShopifyCollections(collectShopifyCollections(undefined, unique));
-      setAICatalog(unique);
-      setCatalogNotice(unique.length ? null : 'The catalogue could not be loaded. Please try again shortly.');
-    } catch {
-      if (!silent) {
-        setProducts([]);
-        setShopifyCollections([]);
-        setAICatalog([]);
-      }
-      setCatalogNotice('The catalogue could not be loaded. Please try again shortly.');
-    } finally {
-      if (!silent) setIsLoadingProducts(false);
-    }
-  };
+    });
 
   const refreshProducts = async (force = false) => {
     await loadMergedCatalog(false, force);
@@ -371,6 +379,12 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
+    setCart((current) => current.filter((item) =>
+      item.product?.source !== 'shopify' || isCustomerReadyShopifyProduct(item.product)
+    ));
+  }, [products]);
+
+  useEffect(() => {
     localStorage.setItem('trevori_cart', JSON.stringify(cart));
   }, [cart]);
 
@@ -409,11 +423,14 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     openDrawer = true
   ) => {
     // Find matching variant ID from product.variants
-    const matchedVariant = product.variants?.find(
-      (v) =>
-        v.size.toLowerCase() === selectedSize.toLowerCase() &&
-        v.color.toLowerCase() === selectedColor.toLowerCase()
-    );
+    const matchedVariant = product.variants?.find((v) => explicitVariantId && v.id === explicitVariantId) ||
+      product.variants?.find(
+        (v) =>
+          v.size.toLowerCase() === selectedSize.toLowerCase() &&
+          v.color.toLowerCase() === selectedColor.toLowerCase()
+      );
+    if (product.source === 'shopify' &&
+      (!isCustomerReadyShopifyProduct(product) || !matchedVariant || matchedVariant.available !== true)) return;
     if (matchedVariant && matchedVariant.available === false) {
       return;
     }

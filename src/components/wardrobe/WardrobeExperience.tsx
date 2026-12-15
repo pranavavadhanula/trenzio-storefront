@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import { useShop } from '../../context/ShopContext';
 import { ProductCard } from '../ProductCard';
 import type { Product } from '../../types';
+import { getProductRoutePath } from '../../services/productCatalog.mjs';
 import { WardrobeScene } from './WardrobeScene';
 
 // Probing WebGL creates a real context, so cache the result for the lifetime of
@@ -286,7 +287,7 @@ export function WardrobeExperience({ products }: WardrobeExperienceProps) {
                   </div>
                 ) : null}
                 <Link
-                  to={`/products/${selected.id}`}
+                  to={getProductRoutePath(selected)}
                   className="mt-3 inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#171717] underline decoration-[#A27A4C] decoration-1 underline-offset-4 transition-colors hover:text-[#8A6741]"
                 >
                   View full details <span aria-hidden="true">&rarr;</span>

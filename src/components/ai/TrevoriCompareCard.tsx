@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Product } from '../../types';
 import { useShop } from '../../context/ShopContext';
+import { getProductRoutePath } from '../../services/productCatalog.mjs';
 import { Link } from 'react-router-dom';
 import { GitCompare, ShoppingBag, Check, X } from 'lucide-react';
 
@@ -58,7 +59,7 @@ export const TrevoriCompareCard: React.FC<TrevoriCompareCardProps> = ({
           }}
         >
           {products.map((p) => {
-            const url = `/products/${encodeURIComponent(p.id)}`;
+            const url = getProductRoutePath(p);
             const isAdded = addedId === p.id;
             return (
               <div

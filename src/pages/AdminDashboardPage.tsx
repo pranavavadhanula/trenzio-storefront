@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
+import { getProductRoutePath } from '../services/productCatalog.mjs';
 import {
   authApi,
   AdminCustomer,
@@ -1120,7 +1121,7 @@ export const AdminDashboardPage: React.FC = () => {
                         </td>
                         <td className="py-3 px-2 text-right">
                           <Link
-                            to={`/products/${product.id}`}
+                            to={getProductRoutePath(product)}
                             target="_blank"
                             className="text-[#171717] underline hover:text-[#B9AA96] font-medium"
                           >

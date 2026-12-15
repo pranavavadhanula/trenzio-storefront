@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useShop } from '../context/ShopContext';
+import { resolveProductByRoute } from '../services/productCatalog.mjs';
 import {
   Heart,
   Check,
@@ -72,7 +73,7 @@ export const ProductDetailPage: React.FC = () => {
   const product = useMemo(() => {
     if (!products.length) return undefined;
     if (!decodedId) return products[0];
-    return products.find((p) => p.id === decodedId || p.handle === decodedId);
+    return resolveProductByRoute(products, decodedId);
   }, [products, decodedId]);
 
   // Pick signature initial colorway (Black, Ivory, or first color)
@@ -275,7 +276,9 @@ export const ProductDetailPage: React.FC = () => {
 
   const isSaved = isWishlisted(product.id);
   const productColors = Array.isArray(product.colors) ? product.colors : [];
-  const primaryImage = product.images?.primary || '/images/products/black.png';
+  const primaryImage = product.source === 'shopify'
+    ? product.images?.primary || ''
+    : product.images?.primary || '/images/products/black.png';
   const secondaryImage = product.images?.secondary;
   const detailImage = product.images?.detail;
 

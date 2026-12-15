@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { Product } from '../../types';
 import { useShop } from '../../context/ShopContext';
 import { useAIStylist } from '../../context/AIStylistContext';
+import { getProductRoutePath } from '../../services/productCatalog.mjs';
 import { ShoppingBag, Eye, Check, Sparkles, GitCompare } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -90,7 +91,7 @@ export const TrevoriProductCard: React.FC<TrevoriProductCardProps> = ({
 
   const displayPrice = activeVariant?.priceINR && activeVariant.priceINR > 0 ? activeVariant.priceINR : product.priceINR;
   const comparing = isComparing(product.id);
-  const productUrl = `/products/${encodeURIComponent(product.id)}`;
+  const productUrl = getProductRoutePath(product);
   const canAdd = product.inStock !== false && isSelectedSizeAvailable && !isAdded;
 
   const handleAddToCart = (e: React.MouseEvent) => {

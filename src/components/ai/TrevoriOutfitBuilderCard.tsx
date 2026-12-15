@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AIOutfitRecommendation, AIOutfitSlot, Product } from '../../types';
 import { useShop } from '../../context/ShopContext';
+import { getProductRoutePath } from '../../services/productCatalog.mjs';
 import { Link } from 'react-router-dom';
 import {
   Sparkles,
@@ -196,7 +197,7 @@ export const TrevoriOutfitBuilderCard: React.FC<TrevoriOutfitBuilderCardProps> =
             <div key={`${item.id}-${idx}`} className="py-2.5">
               <div className="flex items-start gap-2.5">
                 <Link
-                  to={`/products/${encodeURIComponent(item.id)}`}
+                  to={getProductRoutePath(item)}
                   onClick={() => onViewProduct?.(item)}
                   className="w-14 h-16 rounded-xl overflow-hidden bg-[#F4F1EA] border border-[#DDD8CE] shrink-0"
                 >
@@ -214,7 +215,7 @@ export const TrevoriOutfitBuilderCard: React.FC<TrevoriOutfitBuilderCardProps> =
                   </div>
 
                   <Link
-                    to={`/products/${encodeURIComponent(item.id)}`}
+                    to={getProductRoutePath(item)}
                     onClick={() => onViewProduct?.(item)}
                     className="block text-xs font-semibold text-[#171717] hover:text-[#2563EB] truncate mt-1"
                   >

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Star, CheckCircle, Sparkles, Plus, Eye, ShoppingBag } from 'lucide-react';
+import { ArrowRight, Star, CheckCircle, Sparkles, Plus, Eye, ShoppingBag, Loader2 } from 'lucide-react';
 import { HeroEditorialBanner } from '../components/HeroEditorialBanner';
 import { EditorialLooksScroll } from '../components/home/EditorialLooksScroll';
 import { ProductCard } from '../components/ProductCard';
@@ -8,6 +8,7 @@ import { Glossy3DCard } from '../components/Glossy3DCard';
 import { Lookbook3DCard } from '../components/Lookbook3DCard';
 import { useShop } from '../context/ShopContext';
 import { Product } from '../types';
+import { getCatalogRenderState } from '../services/productCatalog.mjs';
 
 // The 3D wardrobe (Three.js / R3F) is code-split so the homepage stays fast.
 const WardrobeExperience = React.lazy(() =>
@@ -54,6 +55,7 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
       .filter((p: Product) => activeNewArrivalCategory === 'All' || p.category === activeNewArrivalCategory)
       .slice(0, 8);
   }, [products, activeNewArrivalCategory]);
+  const newArrivalsState = getCatalogRenderState(isLoadingProducts, newArrivals);
 
   const bestSellers: Product[] = useMemo<Product[]>(() => {
     return products.slice(0, 4);
@@ -334,9 +336,14 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
 
           {/* 4:5 Products Grid */}
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6 lg:gap-8">
-            {newArrivals.length === 0 ? (
+            {newArrivalsState === 'loading' ? (
+              <div className="col-span-full py-16 flex items-center justify-center gap-3 text-[#706B64]" role="status" aria-live="polite">
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                <span>Loading live products…</span>
+              </div>
+            ) : newArrivalsState === 'empty' ? (
               <div className="col-span-full py-16 text-center text-[#706B64] font-serif text-lg">
-                No designs currently found in this category.
+                {catalogNotice || 'No products are available in this category.'}
               </div>
             ) : (
               newArrivals.map((product) => (
