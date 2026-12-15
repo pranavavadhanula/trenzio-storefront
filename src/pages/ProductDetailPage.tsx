@@ -45,17 +45,6 @@ const COLOR_IMAGE_MAP: Record<string, string> = {
 
 const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', '2XL', 'XXL', '3XL', '4XL'];
 
-const SIZE_DETAILS: Record<string, { chest: string; length: string; fit: string; stock: string }> = {
-  'XS': { chest: '40"', length: '27"', fit: 'Slim/Fitted silhouette', stock: 'Low Stock — 3 left' },
-  'S': { chest: '42"', length: '28"', fit: 'Trim streetwear fit', stock: 'In Stock' },
-  'M': { chest: '44"', length: '29"', fit: 'Signature slouchy relaxed fit', stock: 'In Stock · Ready to Dispatch' },
-  'L': { chest: '46"', length: '30"', fit: 'Authentic oversized boxy drape', stock: 'In Stock · Ready to Dispatch' },
-  'XL': { chest: '48"', length: '31"', fit: 'Generous oversized volume', stock: 'In Stock' },
-  '2XL': { chest: '50"', length: '32"', fit: 'Extended slouch silhouette', stock: 'In Stock' },
-  'XXL': { chest: '50"', length: '32"', fit: 'Extended slouch silhouette', stock: 'In Stock' },
-  '3XL': { chest: '52"', length: '33"', fit: 'Maximum statement drape', stock: 'Limited Edition' },
-};
-
 export const ProductDetailPage: React.FC = () => {
   const { id, '*': splat } = useParams<{ id?: string; '*'?: string }>();
   const navigate = useNavigate();
@@ -90,10 +79,13 @@ export const ProductDetailPage: React.FC = () => {
   const [selectedColor, setSelectedColor] = useState(initialColor);
   const [hoveredColor, setHoveredColor] = useState<string | null>(null);
 
-  // Sorted sizes in standard logical order (XS, S, M, L, XL, 2XL, XXL, 3XL)
+  // Use only sizes supplied by the product or its variants.
   const sortedSizes = useMemo(() => {
-    if (!product?.sizes || product.sizes.length === 0) return ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
-    return [...product.sizes].sort((a, b) => {
+    const catalogSizes = product?.sizes?.length
+      ? product.sizes
+      : [...new Set((product?.variants || []).map((variant) => variant.size).filter(Boolean))];
+    if (catalogSizes.length === 0) return [];
+    return [...catalogSizes].sort((a, b) => {
       const idxA = SIZE_ORDER.indexOf(a.toUpperCase());
       const idxB = SIZE_ORDER.indexOf(b.toUpperCase());
       if (idxA !== -1 && idxB !== -1) return idxA - idxB;
@@ -101,13 +93,10 @@ export const ProductDetailPage: React.FC = () => {
       if (idxB !== -1) return 1;
       return a.localeCompare(b);
     });
-  }, [product?.sizes]);
+  }, [product?.sizes, product?.variants]);
 
   const [selectedSize, setSelectedSize] = useState(() => {
-    if (product?.sizes && product.sizes.length > 0) {
-      return product.sizes.find((s: string) => s.toUpperCase() === 'M') || product.sizes[0];
-    }
-    return 'M';
+    return product?.sizes?.[0] || product?.variants?.find((variant) => variant.size)?.size || '';
   });
 
   const [isSizeGuideOpen, setIsSizeGuideOpen] = useState(false);
@@ -201,7 +190,7 @@ export const ProductDetailPage: React.FC = () => {
     return (
       variants.find(
         (v) =>
-          (v.color || '').toLowerCase() === activeColor.toLowerCase() &&
+          (v.color || 'Default').toLowerCase() === activeColor.toLowerCase() &&
           (v.size || '').toLowerCase() === selectedSize.toLowerCase()
       ) || null
     );
@@ -218,12 +207,12 @@ export const ProductDetailPage: React.FC = () => {
     const firstAvail = variants.find((v) => v.available !== false);
     if (firstAvail) {
       setSelectedColor(firstAvail.color || initialColor);
-      setSelectedSize(firstAvail.size || sortedSizes[0] || 'M');
+      setSelectedSize(firstAvail.size || sortedSizes[0] || '');
       return;
     }
 
     setSelectedColor(initialColor);
-    const preferredSize = sortedSizes.find((s) => s.toUpperCase() === 'M') || sortedSizes[0] || 'M';
+    const preferredSize = sortedSizes[0] || '';
     setSelectedSize(preferredSize);
   }, [product?.id, initialColor, sortedSizes]);
 
@@ -305,9 +294,10 @@ export const ProductDetailPage: React.FC = () => {
 
   const displayedImage = galleryImages[activeGalleryIndex] || colorMappedImage;
 
-  const isSelectedVariantUnavailable = matchedCurrentVariant
-    ? matchedCurrentVariant.available === false
-    : product.inStock === false;
+  const hasVariantCatalog = Array.isArray(product.variants) && product.variants.length > 0;
+  const isSelectedVariantUnavailable = !selectedSize || (hasVariantCatalog
+    ? !matchedCurrentVariant || matchedCurrentVariant.available !== true
+    : product.inStock !== true);
   const activeDisplayPriceINR = matchedCurrentVariant?.priceINR || product.priceINR;
 
   const handleAdd = () => {
@@ -642,33 +632,36 @@ export const ProductDetailPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Size Selector with Logical Ordering & Real-time Fit Specifications */}
+          {/* Size selector uses only sizes supplied by the product catalogue. */}
           <div className="pt-4 border-t border-[#DDD8CE] space-y-3">
             <div className="flex items-center justify-between text-xs">
               <div className="flex items-center gap-1.5">
-                <span className="uppercase tracking-wider text-[#706B64] font-medium">Select Size:</span>
-                <span className="font-bold text-[#171717] font-mono">{selectedSize}</span>
+                <span className="uppercase tracking-wider text-[#706B64] font-medium">Size:</span>
+                {selectedSize && <span className="font-bold text-[#171717] font-mono">{selectedSize}</span>}
               </div>
-              <button
-                onClick={() => setIsSizeGuideOpen(true)}
-                className="text-xs uppercase tracking-wider text-[#171717] hover:text-[#B9AA96] transition-colors flex items-center gap-1 font-medium underline cursor-pointer"
-              >
-                <Ruler className="w-3.5 h-3.5" />
-                <span>Size Guide</span>
-              </button>
+              {sortedSizes.length > 0 && (
+                <button
+                  onClick={() => setIsSizeGuideOpen(true)}
+                  className="text-xs uppercase tracking-wider text-[#171717] hover:text-[#B9AA96] transition-colors flex items-center gap-1 font-medium underline cursor-pointer"
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  <span>Size Guide</span>
+                </button>
+              )}
             </div>
 
             {/* Sorted Size Options Buttons */}
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            {sortedSizes.length > 0 ? <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
               {sortedSizes.map((size) => {
                 const isSelected = selectedSize.toUpperCase() === size.toUpperCase();
-                const detail = SIZE_DETAILS[size.toUpperCase()];
                 const sizeVariant = product.variants?.find(
                   (v) =>
-                    (v.color || '').toLowerCase() === activeColor.toLowerCase() &&
+                    (v.color || 'Default').toLowerCase() === activeColor.toLowerCase() &&
                     (v.size || '').toUpperCase() === size.toUpperCase()
                 );
-                const variantAvailable = sizeVariant ? sizeVariant.available !== false : product.inStock !== false;
+                const variantAvailable = sizeVariant
+                  ? sizeVariant.available === true
+                  : !hasVariantCatalog && product.inStock === true;
                 return (
                   <button
                     key={size}
@@ -689,26 +682,19 @@ export const ProductDetailPage: React.FC = () => {
                       <span className="text-[9px] font-normal tracking-tight mt-0.5 text-red-700 no-underline">
                         Sold out
                       </span>
-                    ) : detail ? (
-                      <span className={`text-[9px] font-normal tracking-tight mt-0.5 ${isSelected ? 'text-[#DDD8CE]' : 'text-[#8C867D]'}`}>
-                        {detail.chest}
-                      </span>
                     ) : null}
                   </button>
                 );
               })}
-            </div>
+            </div> : (
+              <p className="text-xs text-[#706B64]">Size options are not provided for this item.</p>
+            )}
 
             {/* Live Size & Fit Context Card */}
             {selectedSize && (
               <div className="p-3 bg-[#FAF8F5] border border-[#DDD8CE] rounded space-y-1.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#171717]">
-                    Size {selectedSize}:{' '}
-                    <span className="font-normal text-[#706B64]">
-                      {SIZE_DETAILS[selectedSize.toUpperCase()]?.fit || 'Calibrated Streetwear Fit'}
-                    </span>
-                  </span>
+                  <span className="font-semibold text-[#171717]">Size {selectedSize} selected</span>
                   {isSelectedVariantUnavailable ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-red-700 font-medium">
                       <AlertCircle className="w-3 h-3 text-red-600" />
@@ -720,62 +706,17 @@ export const ProductDetailPage: React.FC = () => {
                   ) : (
                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-800 font-medium">
                       <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                      <span>{SIZE_DETAILS[selectedSize.toUpperCase()]?.stock || 'In Stock'}</span>
+                      <span>Available</span>
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-[#706B64] flex items-center justify-between border-t border-[#DDD8CE]/60 pt-1.5">
-                  <span>
-                    Chest: <strong>{SIZE_DETAILS[selectedSize.toUpperCase()]?.chest || '44"'}</strong> &bull; Length: <strong>{SIZE_DETAILS[selectedSize.toUpperCase()]?.length || '29"'}</strong>
-                  </span>
-                  <span className="text-[#8C867D]">Ready for 24h dispatch</span>
-                </div>
+                {product.fitDescription && <p className="border-t border-[#DDD8CE]/60 pt-1.5 text-[11px] text-[#706B64]">{product.fitDescription}</p>}
               </div>
             )}
 
-            {/* Fit Preference Presets (Change size according to wish) */}
-            <div className="pt-1">
-              <span className="text-[10px] uppercase tracking-wider text-[#8C867D] font-medium block mb-1.5">
-                Fit Preference:
-              </span>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const currIdx = sortedSizes.findIndex((s) => s.toUpperCase() === selectedSize.toUpperCase());
-                    if (currIdx > 0) setSelectedSize(sortedSizes[currIdx - 1]);
-                  }}
-                  className="py-1.5 px-2 text-[10px] text-center border border-[#DDD8CE] hover:border-[#171717] bg-[#FFFFFF] hover:bg-[#FAF8F5] text-[#171717] font-medium transition-all cursor-pointer rounded"
-                  title="Choose 1 size smaller for a tailored fit"
-                >
-                  Fitted / Tailored (Down 1)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const defaultSize = sortedSizes.find((s) => s.toUpperCase() === 'M') || sortedSizes[0];
-                    setSelectedSize(defaultSize);
-                  }}
-                  className="py-1.5 px-2 text-[10px] text-center border border-[#171717] bg-[#171717] text-white font-medium transition-all cursor-pointer rounded shadow-xs"
-                  title="True-to-size slouchy oversized streetwear"
-                >
-                  Standard Slouch (True Size)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const currIdx = sortedSizes.findIndex((s) => s.toUpperCase() === selectedSize.toUpperCase());
-                    if (currIdx < sortedSizes.length - 1 && currIdx !== -1) {
-                      setSelectedSize(sortedSizes[currIdx + 1]);
-                    }
-                  }}
-                  className="py-1.5 px-2 text-[10px] text-center border border-[#DDD8CE] hover:border-[#171717] bg-[#FFFFFF] hover:bg-[#FAF8F5] text-[#171717] font-medium transition-all cursor-pointer rounded"
-                  title="Choose 1 size larger for extreme oversized slouch"
-                >
-                  Baggy Volume (Up 1)
-                </button>
-              </div>
-            </div>
+            {sortedSizes.length === 0 && (
+              <p className="text-xs text-[#706B64]">Ordering is unavailable until the item has a catalogue size option.</p>
+            )}
           </div>
 
           {/* Action Buttons */}

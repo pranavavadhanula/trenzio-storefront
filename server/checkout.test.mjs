@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { confirmCapturedPayment } from './paymentFlow.mjs';
+import { confirmCapturedPayment, shouldAutoSubmitSupplier } from './paymentFlow.mjs';
 import vercelApiHandler from '../api/index.mjs';
 import {
   fetchLiveShopifyCatalog,
@@ -73,6 +73,39 @@ test('incorrect amount or currency is rejected', async () => {
   }
 });
 
+test('payment or order association mismatches are rejected without marking paid', async () => {
+  const d = deps({
+    fetchPayment: async () => ({ ...capturedPayment, order_id: 'order_other' }),
+  });
+  const mismatch = await confirmCapturedPayment({ ...paymentInput, ...d });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.status, 422);
+  assert.equal(d.writes, 0);
+
+  const paymentIdMismatch = deps({
+    fetchPayment: async () => ({ ...capturedPayment, id: 'pay_other' }),
+  });
+  const badPayment = await confirmCapturedPayment({ ...paymentInput, ...paymentIdMismatch });
+  assert.equal(badPayment.ok, false);
+  assert.equal(paymentIdMismatch.writes, 0);
+});
+
+test('cancelled, failed, and refunded orders cannot transition to paid', async () => {
+  for (const status of ['cancelled', 'failed', 'refunded']) {
+    const d = deps({ getOrder: async () => ({ ...pendingOrder, status }) });
+    const result = await confirmCapturedPayment({ ...paymentInput, ...d });
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 409);
+    assert.equal(d.writes, 0);
+  }
+});
+
+test('ambiguous payment lookup is propagated without marking the order paid', async () => {
+  const d = deps({ fetchPayment: async () => { throw new Error('simulated payment lookup timeout'); } });
+  await assert.rejects(() => confirmCapturedPayment({ ...paymentInput, ...d }), /lookup timeout/);
+  assert.equal(d.writes, 0);
+});
+
 test('repeated confirmation for the same captured payment is idempotent', async () => {
   const d = deps();
   await confirmCapturedPayment({ ...paymentInput, ...d });
@@ -85,6 +118,15 @@ test('repeated confirmation for the same captured payment is idempotent', async 
 test('database failure is propagated and never reported as checkout success', async () => {
   const d = deps({ markPaidOnce: async () => { throw new Error('simulated isolated repository failure'); } });
   await assert.rejects(() => confirmCapturedPayment({ ...paymentInput, ...d }), /simulated isolated repository failure/);
+});
+
+test('supplier auto-submission is limited to verified paid Production orders', () => {
+  assert.equal(shouldAutoSubmitSupplier({ environment: 'preview', orderStatus: 'paid' }), false);
+  assert.equal(shouldAutoSubmitSupplier({ environment: 'development', orderStatus: 'paid' }), false);
+  assert.equal(shouldAutoSubmitSupplier({ environment: 'production', orderStatus: 'pending' }), false);
+  assert.equal(shouldAutoSubmitSupplier({ environment: 'production', orderStatus: 'cancelled' }), false);
+  assert.equal(shouldAutoSubmitSupplier({ environment: 'production', orderStatus: 'refunded' }), false);
+  assert.equal(shouldAutoSubmitSupplier({ environment: 'production', orderStatus: 'paid' }), true);
 });
 
 test('Shopify checkout ignores frontend price and resolves authoritative variant data', async (t) => {

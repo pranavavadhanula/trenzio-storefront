@@ -44,3 +44,8 @@ export function computeOrderTotals(subtotalINR, coupon) {
 
   return { subtotalINR: safeSubtotal, discountINR, shippingINR, totalINR };
 }
+
+export function matchesExpectedOrderTotal(expectedTotalINR, authoritativeTotalINR) {
+  const expected = Number(expectedTotalINR);
+  return Number.isSafeInteger(expected) && expected === authoritativeTotalINR;
+}

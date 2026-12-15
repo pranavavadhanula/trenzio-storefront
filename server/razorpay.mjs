@@ -32,16 +32,32 @@ export class RazorpayRequestError extends Error {
 }
 
 function getCredentials() {
-  // Only unprefixed server keys are accepted. A VITE_ prefixed secret can be
-  // bundled into the browser, so it must never be used for server payments.
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  // Preview must use its dedicated Test Mode credentials and fail closed when
+  // they are absent. Never fall back to the unprefixed Production credentials.
+  const prefix = process.env.VERCEL_ENV === 'preview' ? 'PREVIEW_' : '';
+  const keyId = process.env[`${prefix}RAZORPAY_KEY_ID`];
+  const keySecret = process.env[`${prefix}RAZORPAY_KEY_SECRET`];
 
   if (!keyId || !keySecret) {
+    if (prefix) {
+      throw new RazorpayConfigError('Preview checkout requires PREVIEW_RAZORPAY_KEY_ID and PREVIEW_RAZORPAY_KEY_SECRET.');
+    }
     throw new RazorpayConfigError();
+  }
+  if (prefix && !keyId.startsWith('rzp_test_')) {
+    throw new RazorpayConfigError('Preview requires a Razorpay Test Mode key.');
   }
 
   return { keyId, keySecret };
+}
+
+export function getRazorpayPublicKeyId() {
+  return getCredentials().keyId;
+}
+
+export function getRazorpayWebhookSecret() {
+  const prefix = process.env.VERCEL_ENV === 'preview' ? 'PREVIEW_' : '';
+  return process.env[`${prefix}RAZORPAY_WEBHOOK_SECRET`] || '';
 }
 
 export function toAmountPaise(amountINR) {
@@ -171,7 +187,7 @@ export function verifyRazorpayPaymentSignature({ orderId, paymentId, signature }
  * Verifies a webhook payload signature (X-Razorpay-Signature header).
  */
 export function verifyRazorpayWebhookSignature(rawBody, signature) {
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const webhookSecret = getRazorpayWebhookSecret();
 
   if (!webhookSecret || !signature || !rawBody) {
     return false;

@@ -1,4 +1,10 @@
 /** Payment confirmation policy isolated for deterministic, service-free tests. */
+export function shouldAutoSubmitSupplier({ environment = process.env.VERCEL_ENV, orderStatus } = {}) {
+  // Payment verification and test orders in Preview must never create supplier
+  // orders. Dispatch is considered only for verified paid Production orders.
+  return environment === 'production' && orderStatus === 'paid';
+}
+
 export async function confirmCapturedPayment({
   orderId,
   paymentId,
