@@ -9,6 +9,12 @@ export type ProductCategory =
   | 'Accessories'
   | 'Footwear';
 
+export interface ShopifyCollection {
+  id: string;
+  handle: string;
+  title: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -37,6 +43,7 @@ export interface Product {
   styleTags?: string[];
   handle?: string;
   onlineStoreUrl?: string;
+  shopifyCollections?: ShopifyCollection[];
   source?: 'shopify' | 'printrove';
   printroveProductId?: number;
   printroveCatalogProductId?: number;

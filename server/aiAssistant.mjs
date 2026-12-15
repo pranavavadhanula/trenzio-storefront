@@ -77,6 +77,10 @@ function sanitizeCatalogItem(item) {
     id: String(item.id),
     handle: item.handle ? String(item.handle) : undefined,
     onlineStoreUrl: item.onlineStoreUrl ? String(item.onlineStoreUrl) : undefined,
+    shopifyCollections: Array.isArray(item.shopifyCollections)
+      ? item.shopifyCollections.filter((collection) => collection && collection.id && collection.handle && collection.title)
+          .map((collection) => ({ id: String(collection.id), handle: String(collection.handle), title: String(collection.title) }))
+      : [],
     source: item.source === 'shopify' ? 'shopify' : item.source === 'printrove' ? 'printrove' : 'shopify',
     name: String(item.name),
     category: String(item.category || 'T-Shirts'),
@@ -84,9 +88,9 @@ function sanitizeCatalogItem(item) {
     priceINR: Number(item.priceINR || 0),
     gsm: item.gsm ? Number(item.gsm) : undefined,
     images: {
-      primary: String(item.images?.primary || '/images/products/black.png'),
-      secondary: String(item.images?.secondary || item.images?.primary || '/images/products/black.png'),
-      detail: String(item.images?.detail || item.images?.primary || '/images/products/black.png'),
+      primary: String(item.images?.primary || ''),
+      secondary: String(item.images?.secondary || item.images?.primary || ''),
+      detail: String(item.images?.detail || item.images?.primary || ''),
     },
     colors: Array.isArray(item.colors) ? item.colors.filter((c) => c && c.name) : [],
     sizes: Array.isArray(item.sizes) ? item.sizes.map(String) : [],
@@ -108,11 +112,12 @@ function sanitizeCatalogItem(item) {
  * Fetches live Printrove + Shopify inventory from authoritative server backends,
  * deduplicating any Printrove products that have also been pushed to Shopify.
  */
-export async function getLiveServerCatalog(forceRefresh = false) {
+export async function getLiveServerCatalog(forceRefresh = false, { req } = {}) {
   const [shopifyResult, printroveProducts] = await Promise.all([
-    fetchLiveShopifyCatalog(forceRefresh).catch((err) => ({
+    fetchLiveShopifyCatalog(forceRefresh, { req }).catch((err) => ({
       configured: false,
       products: [],
+      collections: [],
       error: err?.message || 'Shopify unavailable',
     })),
     fetchPrintroveStoreProducts(undefined, forceRefresh).catch(() => []),
@@ -156,6 +161,7 @@ export async function getLiveServerCatalog(forceRefresh = false) {
 
   return {
     products: combined,
+    collections: Array.isArray(shopifyResult.collections) ? shopifyResult.collections : [],
     meta: {
       totalCount: combined.length,
       shopifyCount: (shopifyResult.products || []).length,
@@ -1623,7 +1629,7 @@ export async function handleStylistChat({ message, imageDataUrl, history = [], p
     };
   }
 
-  const catalog = await getLiveServerCatalog(false);
+  const catalog = await getLiveServerCatalog(false, { req });
   const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
   let openAiNotice;
 
@@ -1677,12 +1683,12 @@ export async function handleStylistChat({ message, imageDataUrl, history = [], p
 /**
  * Main /api/ai/vision handler logic shared across all runtimes.
  */
-export async function handleFashionVision({ imageDataUrl }) {
+export async function handleFashionVision({ imageDataUrl, req }) {
   if (!imageDataUrl || typeof imageDataUrl !== 'string') {
     return { status: 400, payload: { error: 'Image data is required.' } };
   }
 
-  const catalog = await getLiveServerCatalog(false);
+  const catalog = await getLiveServerCatalog(false, { req });
   const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
 
   if (apiKey && apiKey.startsWith('sk-')) {

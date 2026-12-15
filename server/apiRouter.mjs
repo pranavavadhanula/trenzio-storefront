@@ -918,7 +918,7 @@ function sanitizeLineItems(items) {
   });
 }
 
-async function resolveAuthoritativeLineItems(sanitizedItems) {
+async function resolveAuthoritativeLineItems(sanitizedItems, { req } = {}) {
   const resolved = [];
   for (const item of sanitizedItems) {
     if (item.source === 'printrove') {
@@ -932,7 +932,7 @@ async function resolveAuthoritativeLineItems(sanitizedItems) {
       resolved.push(serverItem);
       continue;
     }
-    resolved.push(item);
+    resolved.push(await resolveShopifyCheckoutLine(item, { req }));
   }
   return resolved;
 }
@@ -943,7 +943,7 @@ async function handleCreateOrder(req, res) {
   }
   const body = await readJsonBody(req);
   const sanitized = sanitizeLineItems(body.items);
-  const items = await resolveAuthoritativeLineItems(sanitized);
+  const items = await resolveAuthoritativeLineItems(sanitized, { req });
   const couponCode = cleanText(body.couponCode, 40).toUpperCase();
   const idempotencyKey = cleanText(
     body.idempotencyKey || req.headers?.['idempotency-key'] || '',
@@ -1219,7 +1219,7 @@ async function handleShopifyOrderWebhookRoute(req, res) {
 async function handleCartVerify(req, res) {
   const body = await readJsonBody(req);
   const sanitized = sanitizeLineItems(body.items);
-  const items = await resolveAuthoritativeLineItems(sanitized);
+  const items = await resolveAuthoritativeLineItems(sanitized, { req });
   const couponCode = cleanText(body.couponCode, 40).toUpperCase();
   const coupon = couponCode ? findCoupon(couponCode) : null;
   const totals = computeOrderTotals(items, coupon);
@@ -1772,12 +1772,13 @@ export async function handleApiRequest(req, res) {
 
     // ---- Storefront live catalog & cart verification ----
     if (path === '/api/products' && method === 'GET') {
-      return await route(async (_req, response) => {
-        const force = getUrl(req).searchParams.get('refresh') === 'true';
-        const catalog = await getLiveServerCatalog(force);
+      return await route(async (request, response) => {
+        const force = getUrl(request).searchParams.get('refresh') === 'true';
+        const catalog = await getLiveServerCatalog(force, { req: request });
         sendJson(response, 200, {
           status: 'success',
           products: catalog.products,
+          collections: catalog.collections || [],
           count: catalog.products.length,
           meta: catalog.meta,
         });
@@ -1785,9 +1786,9 @@ export async function handleApiRequest(req, res) {
     }
     const productDetailMatch = path.match(/^\/api\/products\/([^/]+)$/);
     if (productDetailMatch && method === 'GET') {
-      return await route(async (_req, response) => {
+      return await route(async (request, response) => {
         const pid = decodeURIComponent(productDetailMatch[1]);
-        const catalog = await getLiveServerCatalog(false);
+        const catalog = await getLiveServerCatalog(false, { req: request });
         const found = catalog.products.find((p) => p.id === pid || String(p.handle || '') === pid);
         if (!found) {
           sendJson(response, 404, { error: 'Product not found.' });
@@ -1873,7 +1874,7 @@ export async function handleApiRequest(req, res) {
           return;
         }
 
-        const upstream = await shopifyGraphql(body.query, body.variables || {});
+        const upstream = await shopifyGraphql(body.query, body.variables || {}, { req: request });
         setSecurityHeaders(response);
         response.statusCode = upstream.status;
         response.setHeader('Content-Type', upstream.contentType);
@@ -1889,6 +1890,7 @@ export async function handleApiRequest(req, res) {
         const checkoutUrl = await createShopifyCheckoutUrl(body?.lineItems, {
           countryCode: body?.countryCode,
           discountCode: body?.discountCode,
+          req: request,
         });
         sendJson(response, 200, { checkoutUrl });
       });
@@ -1896,9 +1898,9 @@ export async function handleApiRequest(req, res) {
 
     // ---- AI Fashion Stylist & Live Catalog Search ----
     if (path === '/api/ai/catalog' && method === 'GET') {
-      return await route(async (_req, response) => {
-        const force = getUrl(req).searchParams.get('refresh') === 'true';
-        const catalog = await getLiveServerCatalog(force);
+      return await route(async (request, response) => {
+        const force = getUrl(request).searchParams.get('refresh') === 'true';
+        const catalog = await getLiveServerCatalog(force, { req: request });
         sendJson(response, 200, catalog);
       });
     }
@@ -1929,7 +1931,7 @@ export async function handleApiRequest(req, res) {
           await rateLimit(`ai:vision:${ip}`, 20, 60);
         }
         const body = await readJsonBody(request, 8 * 1024 * 1024);
-        const result = await handleFashionVision({ imageDataUrl: body?.image });
+        const result = await handleFashionVision({ imageDataUrl: body?.image, req: request });
         sendJson(response, result.status, result.payload);
       });
     }

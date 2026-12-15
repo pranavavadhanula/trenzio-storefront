@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
-import { Product, CartItem, CurrencyCode } from '../types';
+import { Product, CartItem, CurrencyCode, ShopifyCollection } from '../types';
 import { CURRENCIES } from '../data/products';
 import { fetchShopifyProducts } from '../services/shopify';
 import { fetchPrintroveProducts, syncPrintroveCatalog } from '../services/printrove';
@@ -8,7 +8,9 @@ import { authApi, AuthUser } from '../services/authClient';
 
 interface ShopContextType {
   products: Product[];
+  shopifyCollections: ShopifyCollection[];
   isLoadingProducts: boolean;
+  catalogNotice: string | null;
   refreshProducts: () => Promise<void>;
   isSyncingPrintrove: boolean;
   syncPrintrove: () => Promise<{
@@ -74,6 +76,26 @@ interface ShopContextType {
   updateProfile: (data: { name: string; phone?: string }) => Promise<UserProfile>;
 }
 
+function collectShopifyCollections(collections: unknown, products: unknown): ShopifyCollection[] {
+  const byHandle = new Map<string, ShopifyCollection>();
+  const add = (value: unknown) => {
+    if (!value || typeof value !== 'object') return;
+    const item = value as Record<string, unknown>;
+    if (typeof item.id !== 'string' || typeof item.handle !== 'string' || typeof item.title !== 'string') return;
+    byHandle.set(item.handle, { id: item.id, handle: item.handle, title: item.title });
+  };
+  if (Array.isArray(collections)) collections.forEach(add);
+  if (Array.isArray(products)) {
+    for (const value of products) {
+      if (value && typeof value === 'object') {
+        const nested = (value as Record<string, unknown>).shopifyCollections;
+        if (Array.isArray(nested)) nested.forEach(add);
+      }
+    }
+  }
+  return [...byHandle.values()].sort((a, b) => a.title.localeCompare(b.title));
+}
+
 export interface UserProfile {
   id?: string;
   name: string;
@@ -110,7 +132,9 @@ const ShopContext = createContext<ShopContextType | undefined>(undefined);
 
 export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [products, setProducts] = useState<Product[]>([]);
+  const [shopifyCollections, setShopifyCollections] = useState<ShopifyCollection[]>([]);
   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
+  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     const saved = localStorage.getItem('trevori_cart') || localStorage.getItem('trenzio_cart');
@@ -220,7 +244,16 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (Array.isArray(data?.products)) {
             lastCatalogFetchRef.current = Date.now();
             setProducts(data.products);
+            setShopifyCollections(collectShopifyCollections(data.collections, data.products));
             setAICatalog(data.products);
+            const meta = data?.meta;
+            if (meta?.shopifyOperational === false) {
+              setCatalogNotice('The Shopify catalogue is temporarily unavailable. Please try again shortly.');
+            } else if (meta?.shopifyOperational === true && Number(meta.shopifyCount) === 0) {
+              setCatalogNotice('No published Shopify products are available yet.');
+            } else {
+              setCatalogNotice(null);
+            }
             return;
           }
         }
@@ -266,12 +299,16 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       lastCatalogFetchRef.current = Date.now();
       setProducts(unique);
+      setShopifyCollections(collectShopifyCollections(undefined, unique));
       setAICatalog(unique);
+      setCatalogNotice(unique.length ? null : 'The catalogue could not be loaded. Please try again shortly.');
     } catch {
       if (!silent) {
         setProducts([]);
+        setShopifyCollections([]);
         setAICatalog([]);
       }
+      setCatalogNotice('The catalogue could not be loaded. Please try again shortly.');
     } finally {
       if (!silent) setIsLoadingProducts(false);
     }
@@ -451,7 +488,9 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <ShopContext.Provider
       value={{
         products,
+        shopifyCollections,
         isLoadingProducts,
+        catalogNotice,
         refreshProducts,
         isSyncingPrintrove,
         syncPrintrove,

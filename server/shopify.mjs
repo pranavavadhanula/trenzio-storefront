@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto';
 import { ensureSchema, isDatabaseConfigured, query as dbQuery } from './db.mjs';
+import { getTrustedShopifyBuyerIp } from './shopifyBuyerIp.mjs';
 
 const DEFAULT_API_VERSION = '2026-10';
 const MAX_LINE_ITEMS = 100;
@@ -14,7 +15,7 @@ const MAX_QUANTITY_PER_LINE = 99;
 
 export class ShopifyConfigError extends Error {
   constructor(
-    message = 'Shopify is not configured. Set SHOPIFY_STORE_DOMAIN and SHOPIFY_STOREFRONT_TOKEN on the server.',
+    message = 'Shopify is not configured for this deployment. Set its server-side Storefront configuration.',
     { code = 'SHOPIFY_NOT_CONFIGURED', missing = [] } = {}
   ) {
     super(message);
@@ -49,6 +50,14 @@ function normalizeApiVersion(value) {
   return /^\d{4}-\d{2}$/.test(version) ? version : DEFAULT_API_VERSION;
 }
 
+function scopedEnvName(name) {
+  return String(process.env.VERCEL_ENV || '').toLowerCase() === 'preview' ? `PREVIEW_${name}` : name;
+}
+
+function deploymentEnv(name) {
+  return process.env[scopedEnvName(name)];
+}
+
 function classifyShopifyError(status, parsedJson) {
   const firstMsg = parsedJson?.errors?.map((e) => e?.message).filter(Boolean).join('; ');
   const extCode = String(parsedJson?.errors?.[0]?.extensions?.code || '').trim();
@@ -64,19 +73,19 @@ function classifyShopifyError(status, parsedJson) {
   if (status === 401) {
     return {
       code: 'SHOPIFY_UNAUTHORIZED',
-      message: 'Shopify rejected the Storefront access token. Verify SHOPIFY_STOREFRONT_TOKEN and Storefront API permissions.',
+      message: 'Shopify rejected this deployment’s Storefront access token. Verify its token and Storefront API permissions.',
     };
   }
   if (status === 403) {
     return {
       code: 'SHOPIFY_FORBIDDEN',
-      message: 'Shopify denied access for this token. Verify Storefront API scopes in Shopify Admin.',
+      message: 'Shopify denied access for this deployment’s token. Verify Storefront API scopes in Shopify Admin.',
     };
   }
   if (status === 404) {
     return {
       code: 'SHOPIFY_NOT_FOUND',
-      message: 'Shopify Storefront endpoint was not found. Verify SHOPIFY_STORE_DOMAIN and SHOPIFY_API_VERSION.',
+      message: 'Shopify Storefront endpoint was not found. Verify this deployment’s store domain and API version.',
     };
   }
   if (status === 429) {
@@ -96,12 +105,16 @@ function classifyShopifyError(status, parsedJson) {
  * fail-closed behaviour. Missing values throw a 503, never a silent fallback.
  */
 export function getShopifyConfig() {
-  const storeDomain = normalizeDomain(process.env.SHOPIFY_STORE_DOMAIN);
-  const storefrontAccessToken = String(process.env.SHOPIFY_STOREFRONT_TOKEN || '').trim();
+  const storeDomain = normalizeDomain(deploymentEnv('SHOPIFY_STORE_DOMAIN'));
+  const privateStorefrontToken = String(deploymentEnv('SHOPIFY_STOREFRONT_PRIVATE_TOKEN') || '').trim();
+  const publicStorefrontToken = String(deploymentEnv('SHOPIFY_STOREFRONT_TOKEN') || '').trim();
+  const storefrontAccessToken = privateStorefrontToken || publicStorefrontToken;
 
   const missing = [];
-  if (!storeDomain) missing.push('SHOPIFY_STORE_DOMAIN');
-  if (!storefrontAccessToken) missing.push('SHOPIFY_STOREFRONT_TOKEN');
+  if (!storeDomain) missing.push(scopedEnvName('SHOPIFY_STORE_DOMAIN'));
+  if (!storefrontAccessToken) {
+    missing.push(scopedEnvName('SHOPIFY_STOREFRONT_PRIVATE_TOKEN'), scopedEnvName('SHOPIFY_STOREFRONT_TOKEN'));
+  }
 
   if (missing.length > 0) {
     throw new ShopifyConfigError(
@@ -120,23 +133,31 @@ export function getShopifyConfig() {
   return {
     storeDomain,
     storefrontAccessToken,
-    apiVersion: normalizeApiVersion(process.env.SHOPIFY_API_VERSION),
+    storefrontTokenHeader: privateStorefrontToken
+      ? 'Shopify-Storefront-Private-Token'
+      : 'X-Shopify-Storefront-Access-Token',
+    apiVersion: normalizeApiVersion(deploymentEnv('SHOPIFY_API_VERSION')),
   };
 }
 
-async function requestShopify(config, query, variables) {
+async function requestShopify(config, query, variables, { req } = {}) {
   let response;
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    [config.storefrontTokenHeader || 'X-Shopify-Storefront-Access-Token']: config.storefrontAccessToken,
+  };
+  if (config.storefrontTokenHeader === 'Shopify-Storefront-Private-Token') {
+    headers['Shopify-Storefront-Buyer-IP'] = getTrustedShopifyBuyerIp(req);
+  }
 
   try {
     response = await fetch(`https://${config.storeDomain}/api/${config.apiVersion}/graphql.json`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-Shopify-Storefront-Access-Token': config.storefrontAccessToken,
-      },
+      headers,
       body: JSON.stringify({ query, variables: variables || {} }),
       signal: AbortSignal.timeout(15_000),
+      redirect: 'error',
     });
   } catch (err) {
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
@@ -162,12 +183,12 @@ async function requestShopify(config, query, variables) {
  * Proxies a GraphQL query to Shopify and returns the raw upstream response.
  * The caller is responsible for forwarding the status and body.
  */
-export async function shopifyGraphql(query, variables = {}) {
+export async function shopifyGraphql(query, variables = {}, { req } = {}) {
   if (typeof query !== 'string' || !query.trim()) {
     throw new ShopifyRequestError('Missing GraphQL query.', 400, { code: 'SHOPIFY_MISSING_QUERY' });
   }
 
-  const upstream = await requestShopify(getShopifyConfig(), query, variables);
+  const upstream = await requestShopify(getShopifyConfig(), query, variables, { req });
   let parsed = null;
   try {
     parsed = JSON.parse(upstream.body);
@@ -250,7 +271,7 @@ function normalizeLineItems(lineItems) {
  * Creates a Shopify cart and returns its hosted checkout URL.
  * Falls back to Shopify's token-free cart permalink if cartCreate is rejected.
  */
-export async function createShopifyCheckoutUrl(lineItems, { countryCode = 'IN', discountCode } = {}) {
+export async function createShopifyCheckoutUrl(lineItems, { countryCode = 'IN', discountCode, req } = {}) {
   const config = getShopifyConfig();
   const items = normalizeLineItems(lineItems);
 
@@ -272,7 +293,7 @@ export async function createShopifyCheckoutUrl(lineItems, { countryCode = 'IN', 
   }
 
   try {
-    const upstream = await requestShopify(config, CART_CREATE_MUTATION, { input });
+    const upstream = await requestShopify(config, CART_CREATE_MUTATION, { input }, { req });
 
     if (upstream.status >= 200 && upstream.status < 300) {
       const json = JSON.parse(upstream.body);
@@ -353,8 +374,9 @@ function inferShopifyCategory(productType, tags = []) {
 }
 
 const GET_LIVE_PRODUCTS_QUERY = `
-  query GetProducts($first: Int!) {
-    products(first: $first) {
+  query GetProducts($first: Int!, $after: String) {
+    products(first: $first, after: $after) {
+      pageInfo { hasNextPage endCursor }
       edges {
         node {
           id
@@ -366,7 +388,8 @@ const GET_LIVE_PRODUCTS_QUERY = `
           availableForSale
           totalInventory
           onlineStoreUrl
-          variants(first: 50) {
+          variants(first: 20) {
+            pageInfo { hasNextPage endCursor }
             edges {
               node {
                 id
@@ -388,6 +411,10 @@ const GET_LIVE_PRODUCTS_QUERY = `
               }
             }
           }
+          collections(first: 10) {
+            pageInfo { hasNextPage endCursor }
+            edges { node { id handle title } }
+          }
           images(first: 8) {
             edges {
               node {
@@ -398,6 +425,44 @@ const GET_LIVE_PRODUCTS_QUERY = `
           }
         }
       }
+    }
+  }
+`;
+
+const GET_PRODUCT_VARIANTS_QUERY = `
+  query GetProductVariants($id: ID!, $first: Int!, $after: String) {
+    node(id: $id) {
+      ... on Product {
+        variants(first: $first, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          edges { node {
+            id title sku price { amount currencyCode } availableForSale quantityAvailable
+            image { url } selectedOptions { name value }
+          } }
+        }
+      }
+    }
+  }
+`;
+
+const GET_PRODUCT_COLLECTIONS_QUERY = `
+  query GetProductCollections($id: ID!, $first: Int!, $after: String) {
+    node(id: $id) {
+      ... on Product {
+        collections(first: $first, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          edges { node { id handle title } }
+        }
+      }
+    }
+  }
+`;
+
+const GET_LIVE_COLLECTIONS_QUERY = `
+  query GetCollections($first: Int!, $after: String) {
+    collections(first: $first, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      edges { node { id handle title } }
     }
   }
 `;
@@ -420,14 +485,14 @@ const GET_CHECKOUT_VARIANT_QUERY = `
 `;
 
 /** Resolve a checkout line against live Shopify data; client prices are ignored. */
-export async function resolveShopifyCheckoutLine(item) {
+export async function resolveShopifyCheckoutLine(item, { req } = {}) {
   const variantId = String(item?.shopifyVariantId || item?.selectedVariantId || '');
   const productId = String(item?.productId || '');
   if (!variantId.startsWith('gid://shopify/ProductVariant/') || !productId.startsWith('gid://shopify/Product/')) {
     throw new ShopifyRequestError('Please refresh your bag and select a valid product variant.', 400);
   }
   const config = getShopifyConfig();
-  const upstream = await requestShopify(config, GET_CHECKOUT_VARIANT_QUERY, { id: variantId });
+  const upstream = await requestShopify(config, GET_CHECKOUT_VARIANT_QUERY, { id: variantId }, { req });
   let json;
   try { json = JSON.parse(upstream.body); } catch { json = null; }
   const variant = json?.data?.node;
@@ -465,7 +530,100 @@ const SHOPIFY_CACHE_TTL_MS = 30 * 1000;
  * Fetches and normalizes live Shopify products directly on the server.
  * Never fabricates stock, variants, prices, or colors.
  */
-export async function fetchLiveShopifyCatalog(forceRefresh = false) {
+const SHOPIFY_CATALOG_PAGE_LIMIT = 100;
+
+function parseCatalogINR(price) {
+  if (String(price?.currencyCode || '').toUpperCase() !== 'INR') return 0;
+  const amount = Number(price?.amount);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+}
+
+async function requestCatalogData(config, queryText, variables, req) {
+  const upstream = await requestShopify(config, queryText, variables, { req });
+  let json = null;
+  try { json = JSON.parse(upstream.body); } catch { json = null; }
+  if (upstream.status >= 200 && upstream.status < 300 && json?.data && !json.errors?.length) return json.data;
+  const classified = classifyShopifyError(upstream.status, json);
+  throw new ShopifyRequestError(classified.message, upstream.status >= 400 ? upstream.status : 502, {
+    code: classified.code,
+  });
+}
+
+function connectionNodes(connection, label) {
+  if (!connection || !Array.isArray(connection.edges)) {
+    throw new ShopifyRequestError(`Shopify returned an invalid ${label} connection.`, 502, {
+      code: 'SHOPIFY_INVALID_RESPONSE',
+    });
+  }
+  return connection.edges.map((edge) => edge?.node).filter(Boolean);
+}
+
+function uniqueShopifyNodes(nodes) {
+  const seen = new Set();
+  return nodes.filter((node) => {
+    const id = String(node?.id || '').trim();
+    if (!id) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function incompleteShopifyPagination(label) {
+  return new ShopifyRequestError(`Shopify ${label} pagination did not complete safely.`, 502, {
+    code: 'SHOPIFY_PAGINATION_INCOMPLETE',
+  });
+}
+
+async function fetchRootShopifyConnection(config, queryText, field, first, req) {
+  const nodes = [];
+  let cursor = null;
+  const cursors = new Set();
+  for (let page = 0; page < SHOPIFY_CATALOG_PAGE_LIMIT; page += 1) {
+    const data = await requestCatalogData(config, queryText, { first, after: cursor }, req);
+    const connection = data[field];
+    nodes.push(...connectionNodes(connection, field));
+    if (!connection.pageInfo?.hasNextPage) return uniqueShopifyNodes(nodes);
+    cursor = connection.pageInfo.endCursor;
+    if (!cursor || cursors.has(cursor)) throw incompleteShopifyPagination(field);
+    cursors.add(cursor);
+  }
+  throw incompleteShopifyPagination(field);
+}
+
+async function fetchRemainingProductConnection(config, product, field, req) {
+  const initial = product[field];
+  const nodes = connectionNodes(initial, `product ${field}`);
+  if (!initial.pageInfo?.hasNextPage) return uniqueShopifyNodes(nodes);
+  let cursor = initial.pageInfo.endCursor;
+  const cursors = new Set();
+  const queryText = field === 'variants' ? GET_PRODUCT_VARIANTS_QUERY : GET_PRODUCT_COLLECTIONS_QUERY;
+  for (let page = 0; page < SHOPIFY_CATALOG_PAGE_LIMIT; page += 1) {
+    if (!cursor || cursors.has(cursor)) throw incompleteShopifyPagination(`product ${field}`);
+    cursors.add(cursor);
+    const data = await requestCatalogData(config, queryText, { id: product.id, first: 250, after: cursor }, req);
+    const connection = data?.node?.[field];
+    nodes.push(...connectionNodes(connection, `product ${field}`));
+    if (!connection.pageInfo?.hasNextPage) return uniqueShopifyNodes(nodes);
+    cursor = connection.pageInfo.endCursor;
+  }
+  throw incompleteShopifyPagination(`product ${field}`);
+}
+
+async function mapWithConcurrency(items, limit, mapper) {
+  const result = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      result[index] = await mapper(items[index]);
+    }
+  }));
+  return result;
+}
+
+/** Fetches published Shopify catalog data without inventing products or optional fields. */
+export async function fetchLiveShopifyCatalog(forceRefresh = false, { req } = {}) {
   const now = Date.now();
   let config;
   try {
@@ -474,6 +632,7 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
     return {
       configured: false,
       products: [],
+      collections: [],
       error: err?.message || 'Shopify is not configured.',
       code: err?.code || 'SHOPIFY_NOT_CONFIGURED',
       status: err?.status || 503,
@@ -481,127 +640,94 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
     };
   }
 
-  if (
-    !forceRefresh &&
-    shopifyCatalogCache &&
-    shopifyCatalogCacheDomain === config.storeDomain &&
-    now - shopifyCatalogCacheAt < SHOPIFY_CACHE_TTL_MS
-  ) {
-    return shopifyCatalogCache;
-  }
+  if (!forceRefresh && shopifyCatalogCache && shopifyCatalogCacheDomain === config.storeDomain &&
+      now - shopifyCatalogCacheAt < SHOPIFY_CACHE_TTL_MS) return shopifyCatalogCache;
 
   try {
-    const upstream = await requestShopify(config, GET_LIVE_PRODUCTS_QUERY, { first: 50 });
-    let json = null;
-    try {
-      json = JSON.parse(upstream.body);
-    } catch {
-      json = null;
-    }
+    const [products, rawCollections] = await Promise.all([
+      fetchRootShopifyConnection(config, GET_LIVE_PRODUCTS_QUERY, 'products', 20, req),
+      fetchRootShopifyConnection(config, GET_LIVE_COLLECTIONS_QUERY, 'collections', 100, req),
+    ]);
+    const collectionById = new Map(rawCollections.map((item) => [item.id, {
+      id: item.id, handle: item.handle, title: item.title,
+    }]));
+    const hydrated = await mapWithConcurrency(products, 4, async (node) => {
+      const [variants, productCollections] = await Promise.all([
+        fetchRemainingProductConnection(config, node, 'variants', req),
+        fetchRemainingProductConnection(config, node, 'collections', req),
+      ]);
+      const collections = productCollections.map((item) => ({ id: item.id, handle: item.handle, title: item.title }));
+      for (const item of collections) if (!collectionById.has(item.id)) collectionById.set(item.id, item);
+      return { ...node, variants, collections };
+    });
 
-    if (upstream.status < 200 || upstream.status >= 300 || json?.errors?.length) {
-      const classified = classifyShopifyError(upstream.status, json);
-      return {
-        configured: true,
-        products: [],
-        error: classified.message,
-        code: classified.code,
-        status: upstream.status,
-      };
-    }
-
-    const edges = json?.data?.products?.edges || [];
-    const products = edges.map(({ node }) => {
-      const variantNodes = (node.variants?.edges || []).map((e) => e.node);
-      const firstAvailable = variantNodes.find((v) => v.availableForSale) || variantNodes[0];
-      const rawPrice = firstAvailable ? parseFloat(firstAvailable.price?.amount || '0') : 0;
-      const images = (node.images?.edges || []).map((e) => e?.node?.url).filter(Boolean);
-
-      const colorMap = new Map();
-      const sizeSet = new Set();
-
-      const variants = variantNodes.map((v) => {
-        const opts = Array.isArray(v.selectedOptions) ? v.selectedOptions : [];
-        const colorOpt = opts.find((o) => ['color', 'colour', 'shade', 'finish'].includes(String(o.name).toLowerCase()));
-        const sizeOpt = opts.find((o) => ['size', 'fit'].includes(String(o.name).toLowerCase()));
-        const colorName = colorOpt?.value?.trim() || 'Default';
-        const sizeName = sizeOpt?.value?.trim() || (v.title !== 'Default Title' ? v.title : 'Free Size');
-
-        if (colorName && colorName !== 'Default' && !colorMap.has(colorName)) {
-          colorMap.set(colorName, { name: colorName, hex: resolveShopifyColorHex(colorName) });
-        }
-        if (sizeName) {
-          sizeSet.add(sizeName);
-        }
-
+    const mapped = hydrated.map((node) => {
+      const variantNodes = node.variants;
+      const images = (node.images?.edges || []).map((edge) => edge?.node?.url).filter(Boolean);
+      const variants = variantNodes.map((variant) => {
+        const options = Array.isArray(variant.selectedOptions) ? variant.selectedOptions : [];
+        const colorOption = options.find((item) => ['color', 'colour', 'shade', 'finish'].includes(String(item.name).toLowerCase()));
+        const sizeOption = options.find((item) => ['size', 'fit'].includes(String(item.name).toLowerCase()));
         return {
-          id: v.id,
-          color: colorName,
-          size: sizeName,
-          priceINR: parseFloat(v.price?.amount || '0') || rawPrice,
-          available: Boolean(v.availableForSale),
-          quantityAvailable: v.quantityAvailable ?? null,
-          mockupFront: v.image?.url || undefined,
-          sku: v.sku || undefined,
+          id: variant.id,
+          color: colorOption?.value?.trim() || 'Default',
+          size: sizeOption?.value?.trim() || (variant.title !== 'Default Title' ? variant.title : 'Free Size'),
+          priceINR: parseCatalogINR(variant.price),
+          available: Boolean(variant.availableForSale),
+          quantityAvailable: variant.quantityAvailable ?? null,
+          mockupFront: variant.image?.url || undefined,
+          sku: variant.sku || undefined,
         };
       });
-
-      const hasAvailableVariant = variants.some((v) => v.available);
-      const inStock =
-        typeof node.availableForSale === 'boolean'
-          ? node.availableForSale && (variants.length === 0 || hasAvailableVariant)
-          : hasAvailableVariant;
-
-      const stockCount =
-        typeof node.totalInventory === 'number'
-          ? node.totalInventory
-          : variants.reduce((sum, v) => sum + (typeof v.quantityAvailable === 'number' ? v.quantityAvailable : 0), 0) || undefined;
-
+      const availablePricedVariant = variantNodes.find((item) => item.availableForSale && parseCatalogINR(item.price) > 0);
+      const anyPricedVariant = variantNodes.find((item) => parseCatalogINR(item.price) > 0);
+      const productPrice = parseCatalogINR((availablePricedVariant || anyPricedVariant)?.price);
+      const colors = new Map();
+      const sizes = new Set();
+      for (const variant of variants) {
+        if (variant.color !== 'Default' && !colors.has(variant.color)) {
+          colors.set(variant.color, { name: variant.color, hex: resolveShopifyColorHex(variant.color) });
+        }
+        if (variant.size) sizes.add(variant.size);
+      }
       const tags = Array.isArray(node.tags) ? node.tags : [];
-      const gender = tags.some((t) => t.toLowerCase() === 'women')
-        ? 'Women'
-        : tags.some((t) => t.toLowerCase() === 'men')
-        ? 'Men'
-        : 'Unisex';
-
-      const fallbackImg = images[0] || '/images/products/black.png';
-
+      const hasAvailableVariant = variants.some((variant) => variant.available);
+      const inStock = typeof node.availableForSale === 'boolean'
+        ? node.availableForSale && (variants.length === 0 || hasAvailableVariant)
+        : hasAvailableVariant;
+      const stockCount = typeof node.totalInventory === 'number'
+        ? node.totalInventory
+        : variants.some((variant) => typeof variant.quantityAvailable === 'number')
+          ? variants.reduce((sum, variant) => sum + (Number.isFinite(variant.quantityAvailable) ? variant.quantityAvailable : 0), 0)
+          : undefined;
+      const gender = tags.some((tag) => tag.toLowerCase() === 'women') ? 'Women'
+        : tags.some((tag) => tag.toLowerCase() === 'men') ? 'Men' : 'Unisex';
+      const primaryImage = images[0] || '';
       return {
         id: node.id,
         handle: node.handle,
+        shopifyCollections: node.collections,
         onlineStoreUrl: node.onlineStoreUrl || undefined,
         source: 'shopify',
         name: node.title,
         category: inferShopifyCategory(node.productType, tags),
         gender,
-        priceINR: rawPrice > 0 ? rawPrice : 0,
-        images: {
-          primary: fallbackImg,
-          secondary: images[1] || fallbackImg,
-          detail: images[2] || images[1] || fallbackImg,
-        },
-        colors: Array.from(colorMap.values()),
-        sizes: Array.from(sizeSet),
-        fabric:
-          tags.find((t) => ['cotton', 'terry', 'linen'].some((w) => t.toLowerCase().includes(w))) ||
-          'Shopify Verified Garment',
-        fitDescription: node.description || 'Live item synced from Shopify store.',
+        priceINR: productPrice,
+        images: { primary: primaryImage, secondary: images[1] || primaryImage, detail: images[2] || images[1] || primaryImage },
+        colors: [...colors.values()],
+        sizes: [...sizes],
+        fabric: tags.find((tag) => ['cotton', 'terry', 'linen'].some((word) => tag.toLowerCase().includes(word))) || undefined,
+        description: node.description?.trim() || undefined,
         modelMeasurements: '',
         inStock,
         stockCount,
-        isNewArrival: true,
-        isBestSeller: tags.some((t) => t.toLowerCase().includes('bestseller')),
+        isBestSeller: tags.some((tag) => tag.toLowerCase().includes('bestseller')),
         styleTags: tags,
-        occasion: tags.filter((t) =>
-          ['party', 'college', 'casual', 'streetwear', 'classy', 'date', 'wedding', 'traditional', 'formal', 'summer'].includes(
-            t.toLowerCase()
-          )
-        ),
+        occasion: tags.filter((tag) => ['party', 'college', 'casual', 'streetwear', 'classy', 'date', 'wedding', 'traditional', 'formal', 'summer'].includes(tag.toLowerCase())),
         variants,
       };
     });
-
-    const result = { configured: true, products, error: null, code: null, status: 200 };
+    const result = { configured: true, products: mapped, collections: [...collectionById.values()], error: null, code: null, status: 200 };
     shopifyCatalogCache = result;
     shopifyCatalogCacheAt = now;
     shopifyCatalogCacheDomain = config.storeDomain;
@@ -610,6 +736,7 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
     return {
       configured: true,
       products: [],
+      collections: [],
       error: err?.message || 'Could not reach Shopify.',
       code: err?.code || 'SHOPIFY_UPSTREAM_UNREACHABLE',
       status: err?.status || 502,
@@ -622,25 +749,25 @@ export async function fetchLiveShopifyCatalog(forceRefresh = false) {
 /* ------------------------------------------------------------------ */
 
 export function isShopifyAdminConfigured() {
-  const domain = normalizeDomain(process.env.SHOPIFY_STORE_DOMAIN);
-  const adminToken = String(process.env.SHOPIFY_ADMIN_TOKEN || '').trim();
+  const domain = normalizeDomain(deploymentEnv('SHOPIFY_STORE_DOMAIN'));
+  const adminToken = String(deploymentEnv('SHOPIFY_ADMIN_TOKEN') || '').trim();
   return Boolean(domain && adminToken && /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(domain));
 }
 
 export function getShopifyAdminConfig() {
-  const storeDomain = normalizeDomain(process.env.SHOPIFY_STORE_DOMAIN);
-  const adminAccessToken = String(process.env.SHOPIFY_ADMIN_TOKEN || '').trim();
+  const storeDomain = normalizeDomain(deploymentEnv('SHOPIFY_STORE_DOMAIN'));
+  const adminAccessToken = String(deploymentEnv('SHOPIFY_ADMIN_TOKEN') || '').trim();
 
   if (!storeDomain || !adminAccessToken) {
     throw new ShopifyConfigError(
-      'Shopify Admin API is not configured. Set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN on the server.'
+      `Shopify Admin API is not configured. Set ${scopedEnvName('SHOPIFY_STORE_DOMAIN')} and ${scopedEnvName('SHOPIFY_ADMIN_TOKEN')} on the server.`
     );
   }
 
   return {
     storeDomain,
     adminAccessToken,
-    apiVersion: normalizeApiVersion(process.env.SHOPIFY_API_VERSION),
+    apiVersion: normalizeApiVersion(deploymentEnv('SHOPIFY_API_VERSION')),
   };
 }
 
@@ -935,7 +1062,7 @@ export async function syncOrderToShopifyAdmin(order) {
 /* ------------------------------------------------------------------ */
 
 export function verifyShopifyWebhookHmac(rawBody, hmacHeader) {
-  const secret = String(process.env.SHOPIFY_WEBHOOK_SECRET || '').trim();
+  const secret = String(deploymentEnv('SHOPIFY_WEBHOOK_SECRET') || '').trim();
   if (!secret || !rawBody || !hmacHeader) return false;
 
   const expectedB64 = crypto
@@ -1091,9 +1218,9 @@ export function parseShopifyOrderForPrintrove(shopifyOrder, { printroveRows = []
 }
 
 export async function ingestShopifyOrderWebhook({ rawBody, hmacHeader, webhookId, payload }) {
-  const secretConfigured = Boolean(String(process.env.SHOPIFY_WEBHOOK_SECRET || '').trim());
+  const secretConfigured = Boolean(String(deploymentEnv('SHOPIFY_WEBHOOK_SECRET') || '').trim());
   if (!secretConfigured) {
-    throw new ShopifyConfigError('SHOPIFY_WEBHOOK_SECRET is not configured on the server.');
+    throw new ShopifyConfigError(`${scopedEnvName('SHOPIFY_WEBHOOK_SECRET')} is not configured on the server.`);
   }
   if (!verifyShopifyWebhookHmac(rawBody, hmacHeader)) {
     throw new ShopifyRequestError('Invalid Shopify webhook HMAC signature.', 401);

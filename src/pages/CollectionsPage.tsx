@@ -200,8 +200,9 @@ export const CollectionsPage: React.FC = () => {
     }
   }, [currentCategory]);
 
-  const { products, isLoadingProducts } = useShop();
+  const { products, shopifyCollections, isLoadingProducts, catalogNotice } = useShop();
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
+  const activeShopifyCollection = shopifyCollections.find((item) => item.handle === currentCategory);
 
   // Compute base products scoped to current route department if applicable
   const baseDepartmentProducts = useMemo(() => {
@@ -313,6 +314,9 @@ export const CollectionsPage: React.FC = () => {
   // Main Filter Logic applied across all sections
   const filteredProducts = useMemo(() => {
     const list = products.filter((p) => {
+      if (activeShopifyCollection && !(p.shopifyCollections || []).some((item) => item.handle === activeShopifyCollection.handle)) {
+        return false;
+      }
       // Route level category filter (if user hasn't explicitly selected custom category checkboxes)
       if (filters.categories.length === 0 && config.catFilter) {
         if (p.category !== config.catFilter) {
@@ -437,7 +441,7 @@ export const CollectionsPage: React.FC = () => {
       if (sortBy === 'price-desc') return b.priceINR - a.priceINR;
       return 0;
     });
-  }, [products, config, sortBy, isAccessories, filters]);
+  }, [products, config, sortBy, isAccessories, filters, activeShopifyCollection]);
 
   // Active filter pills
   const activePills = useMemo(() => {
@@ -544,6 +548,25 @@ export const CollectionsPage: React.FC = () => {
       </div>
 
       {/* Subcategory Pills */}
+      {shopifyCollections.length > 0 && (
+        <nav aria-label="Shopify collections" className="flex flex-wrap items-center gap-2 mb-4">
+          {shopifyCollections.map((collection) => {
+            const active = activeShopifyCollection?.handle === collection.handle;
+            return (
+              <Link
+                key={collection.id}
+                to={`/collections/${encodeURIComponent(collection.handle)}`}
+                aria-current={active ? 'page' : undefined}
+                className={`px-3.5 py-1.5 text-xs uppercase tracking-wider transition-colors border ${active
+                  ? 'border-[#171717] bg-[#171717] text-white font-medium'
+                  : 'border-[#DDD8CE] bg-[#FFFFFF] text-[#706B64] hover:border-[#171717] hover:text-[#171717]'}`}
+              >
+                {collection.title}
+              </Link>
+            );
+          })}
+        </nav>
+      )}
       <div className="flex flex-wrap items-center gap-2 mb-6">
         {(selectedDept === 'accessories'
           ? ACCESSORIES_COLLECTIONS
@@ -645,6 +668,12 @@ export const CollectionsPage: React.FC = () => {
           {/* Promotional Banner: IN MEN'S SECTION ONLY */}
           {isMenSection && <TrevoriMenWinterBanner />}
 
+          {catalogNotice && (
+            <div className="mb-5 border border-[#DDD8CE] bg-[#FFFFFF] px-4 py-3 text-sm text-[#706B64]" role="status">
+              {catalogNotice}
+            </div>
+          )}
+
           {/* Product Grid */}
           {isLoadingProducts ? (
             <div className="py-24 text-center flex flex-col items-center justify-center space-y-4">
@@ -655,16 +684,25 @@ export const CollectionsPage: React.FC = () => {
             </div>
           ) : filteredProducts.length === 0 ? (
             <div className="bg-[#FFFFFF] border border-[#DDD8CE] p-12 text-center">
-              <p className="font-serif text-2xl text-[#171717] mb-2">No matching styles found.</p>
-              <p className="text-xs text-[#706B64] mb-6">
-                Try selecting different sizes, colors, or resetting your filter options.
-              </p>
-              <button
-                onClick={clearAllFilters}
-                className="px-6 py-2.5 bg-[#171717] hover:bg-black text-white text-xs uppercase tracking-widest font-medium transition-colors cursor-pointer"
-              >
-                Clear All Filters
-              </button>
+              {catalogNotice && products.length === 0 ? (
+                <>
+                  <p className="font-serif text-2xl text-[#171717] mb-2">Catalogue unavailable</p>
+                  <p className="text-xs text-[#706B64]">{catalogNotice}</p>
+                </>
+              ) : (
+                <>
+                  <p className="font-serif text-2xl text-[#171717] mb-2">No matching styles found.</p>
+                  <p className="text-xs text-[#706B64] mb-6">
+                    Try selecting different sizes, colors, or resetting your filter options.
+                  </p>
+                  <button
+                    onClick={clearAllFilters}
+                    className="px-6 py-2.5 bg-[#171717] hover:bg-black text-white text-xs uppercase tracking-widest font-medium transition-colors cursor-pointer"
+                  >
+                    Clear All Filters
+                  </button>
+                </>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">

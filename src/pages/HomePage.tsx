@@ -17,7 +17,7 @@ const WardrobeExperience = React.lazy(() =>
 );
 
 export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
-  const { products, isLoadingProducts, formatPrice, addToCart } = useShop();
+  const { products, isLoadingProducts, catalogNotice, formatPrice, addToCart } = useShop();
 
   // Scroll to lookbook if requested or if hash matches
   useEffect(() => {
@@ -213,6 +213,13 @@ export const HomePage: React.FC<{ scrollTo?: string }> = ({ scrollTo }) => {
       {/* 2. LARGE EDITORIAL HERO BANNER */}
       {/* ------------------------------------------------------------- */}
       <HeroEditorialBanner />
+      {catalogNotice && (
+        <div className="mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8" role="status">
+          <p className="border border-[#DDD8CE] bg-[#FFFFFF] px-4 py-3 text-sm text-[#706B64]">
+            {catalogNotice}
+          </p>
+        </div>
+      )}
 
       {/* ------------------------------------------------------------- */}
       {/* 2.1 INTERACTIVE 3D WARDROBE (HOMEPAGE EXPERIENCE) */}
