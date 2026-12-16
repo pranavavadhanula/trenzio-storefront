@@ -6,6 +6,7 @@
  * single place means local development and production behave identically.
  */
 import crypto from 'node:crypto';
+import { handlePreviewDatabaseDiagnostic } from './previewDatabaseDiagnostic.mjs';
 import { DatabaseNotConfiguredError, ensureSchema, getPool, isDatabaseConfigured, query } from './db.mjs';
 import {
   AuthError,
@@ -1767,6 +1768,11 @@ export async function handleApiRequest(req, res) {
   const method = String(req.method || 'GET').toUpperCase();
 
   try {
+    // This authenticated, Preview-only check must run before schema initialization.
+    if (path === '/api/internal/preview-database-identity') {
+      await handlePreviewDatabaseDiagnostic(req, res);
+      return true;
+    }
     if (!path.startsWith('/api/webhooks/')) {
       assertSameOrigin(req);
     }
