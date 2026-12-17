@@ -2237,11 +2237,21 @@ export function mapPrintroveStatusToTrevori(printroveStatus, trackingEvents = []
   return null;
 }
 
-function isOrderPaidAndConfirmed(orderRow) {
-  if (!orderRow) return false;
-  const status = String(orderRow.status || '').toLowerCase();
-  if (status === 'pending' || status === 'cancelled') return false;
-  return Boolean(orderRow.paid_at || orderRow.razorpay_payment_id || status === 'paid' || status === 'processing');
+export function hasAuthoritativeCapturedPayment(orderRow) {
+  if (!orderRow || String(orderRow.status || '').toLowerCase() !== 'paid') return false;
+
+  const totalINR = Number(orderRow.total_inr);
+  const currency = String(orderRow.currency || '').trim().toUpperCase();
+  const paidAt = orderRow.paid_at && new Date(orderRow.paid_at).getTime();
+  if (!paidAt || !Number.isFinite(paidAt) || paidAt > Date.now() || !Number.isFinite(totalINR) || totalINR <= 0 || currency !== 'INR') return false;
+
+  const hasRazorpayCapture =
+    currency === 'INR' &&
+    Boolean(String(orderRow.razorpay_order_id || '').trim()) &&
+    Boolean(String(orderRow.razorpay_payment_id || '').trim());
+  // A historical Shopify order ID cannot establish its current financial
+  // state. Hold Shopify-only orders until current payment evidence is available.
+  return hasRazorpayCapture;
 }
 
 function hasPrintroveItems(items) {
@@ -2251,7 +2261,12 @@ function hasPrintroveItems(items) {
   });
 }
 
-async function applyPrintroveOrderPayloadToDb(trevoriOrderId, pOrder, submissionStatus = 'submitted') {
+async function applyPrintroveOrderPayloadToDb(
+  trevoriOrderId,
+  pOrder,
+  submissionStatus = 'submitted',
+  queryImpl = query
+) {
   const trevoriMappedStatus = mapPrintroveStatusToTrevori(pOrder.status, pOrder.tracking_events);
   const trackingNumber = pOrder.tracking_number ? String(pOrder.tracking_number) : null;
   const trackingUrl = pOrder.tracking_url ? String(pOrder.tracking_url) : null;
@@ -2259,7 +2274,7 @@ async function applyPrintroveOrderPayloadToDb(trevoriOrderId, pOrder, submission
   const trackingEvents = Array.isArray(pOrder.tracking_events) ? pOrder.tracking_events : [];
   const timeline = Array.isArray(pOrder.timeline) ? pOrder.timeline : [];
 
-  const { rows } = await query(
+  const { rows } = await queryImpl(
     `UPDATE orders
      SET printrove_order_id = COALESCE($2, printrove_order_id),
          printrove_order_number = COALESCE($3, printrove_order_number),
@@ -2313,40 +2328,28 @@ async function applyPrintroveOrderPayloadToDb(trevoriOrderId, pOrder, submission
  */
 export async function submitOrderToPrintrove(
   orderId,
-  { forceRetry = false, fetchImpl = fetch } = {}
+  {
+    forceRetry = false,
+    fetchImpl = fetch,
+    queryImpl = query,
+    ensureSchemaImpl = ensureSchema,
+    isDatabaseConfiguredImpl = isDatabaseConfigured,
+    applyOrderPayloadImpl = applyPrintroveOrderPayloadToDb,
+    logSyncEventImpl = logSyncEvent,
+  } = {}
 ) {
-  if (!isDatabaseConfigured()) {
+  if (process.env.VERCEL_ENV === 'preview') {
+    return { submitted: false, skipped: true, reason: 'Supplier dispatch is disabled in Preview.' };
+  }
+  if (!isDatabaseConfiguredImpl()) {
     return { submitted: false, skipped: true, reason: 'Database is not configured.' };
   }
-  await ensureSchema();
+  await ensureSchemaImpl();
 
-  const existingRes = await query('SELECT * FROM orders WHERE id = $1', [orderId]);
+  const existingRes = await queryImpl('SELECT * FROM orders WHERE id = $1', [orderId]);
   const order = existingRes.rows[0];
   if (!order) {
     throw new PrintroveApiError('Order not found.', 404, 'ORDER_NOT_FOUND');
-  }
-
-  if (!isOrderPaidAndConfirmed(order)) {
-    return {
-      submitted: false,
-      skipped: true,
-      reason: 'Order payment has not been confirmed yet.',
-      order,
-    };
-  }
-
-  const items = Array.isArray(order.items) ? order.items : [];
-  if (!hasPrintroveItems(items)) {
-    await query(
-      `UPDATE orders SET printrove_submission_status = 'skipped', updated_at = now() WHERE id = $1 AND printrove_submission_status IN ('none', 'pending')`,
-      [orderId]
-    );
-    return {
-      submitted: false,
-      skipped: true,
-      reason: 'Order contains no Printrove fulfillment items.',
-      order,
-    };
   }
 
   if (order.printrove_order_id) {
@@ -2360,14 +2363,38 @@ export async function submitOrderToPrintrove(
     };
   }
 
+  if (!hasAuthoritativeCapturedPayment(order)) {
+    return {
+      submitted: false,
+      skipped: true,
+      reason: 'Order lacks authoritative captured-payment confirmation.',
+      order,
+    };
+  }
+
+  const items = Array.isArray(order.items) ? order.items : [];
+  if (!hasPrintroveItems(items)) {
+    await queryImpl(
+      `UPDATE orders SET printrove_submission_status = 'skipped', updated_at = now() WHERE id = $1 AND printrove_submission_status IN ('none', 'pending')`,
+      [orderId]
+    );
+    return {
+      submitted: false,
+      skipped: true,
+      reason: 'Order contains no Printrove fulfillment items.',
+      order,
+    };
+  }
+
   if (!isPrintroveConfigured()) {
-    await query(
+    await queryImpl(
       `UPDATE orders
        SET printrove_submission_status = 'failed',
            printrove_error_code = 'PRINTROVE_NOT_CONFIGURED',
            printrove_last_error = 'Printrove API credentials are not configured on the server.',
            updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1 AND printrove_order_id IS NULL
+         AND printrove_submission_status IN ('none', 'pending', 'failed')`,
       [orderId]
     );
     return {
@@ -2378,11 +2405,12 @@ export async function submitOrderToPrintrove(
   }
 
   // Atomic claim lock: guarantees at most one caller sends POST /external/orders.
-  const allowedStatuses = forceRetry
-    ? ['none', 'pending', 'failed', 'submitting']
-    : ['none', 'pending', 'failed'];
+  const allowedStatuses = ['none', 'pending', 'failed'];
 
-  const claimRes = await query(
+  // This conditional UPDATE is the final authoritative gate. PostgreSQL locks
+  // the row while checking the payment predicates and reserving submission, so
+  // a stale preflight cannot dispatch after cancellation/refund/failure.
+  const claimRes = await queryImpl(
     `UPDATE orders
      SET printrove_submission_status = 'submitting',
          printrove_idempotency_key = COALESCE(printrove_idempotency_key, $2),
@@ -2390,6 +2418,17 @@ export async function submitOrderToPrintrove(
          updated_at = now()
      WHERE id = $1
        AND printrove_order_id IS NULL
+       AND status = 'paid'
+       AND paid_at IS NOT NULL AND paid_at <= now() AND isfinite(paid_at)
+       AND total_inr > 0
+       AND UPPER(BTRIM(currency)) = 'INR'
+       AND NULLIF(BTRIM(razorpay_order_id), '') IS NOT NULL
+       AND NULLIF(BTRIM(razorpay_payment_id), '') IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM webhook_events e WHERE e.provider = 'razorpay'
+           AND e.event_type LIKE 'refund.%'
+           AND e.payload #>> '{payload,refund,entity,payment_id}' = orders.razorpay_payment_id
+       )
        AND printrove_submission_status = ANY($3::text[])
      RETURNING *`,
     [orderId, `trevori-${orderId}`, allowedStatuses]
@@ -2397,7 +2436,7 @@ export async function submitOrderToPrintrove(
 
   const claimed = claimRes.rows[0];
   if (!claimed) {
-    const latest = (await query('SELECT * FROM orders WHERE id = $1', [orderId])).rows[0];
+    const latest = (await queryImpl('SELECT * FROM orders WHERE id = $1', [orderId])).rows[0];
     return {
       submitted: Boolean(latest?.printrove_order_id),
       alreadyInProgress: latest?.printrove_submission_status === 'submitting',
@@ -2444,7 +2483,7 @@ export async function submitOrderToPrintrove(
     }
 
     if (orderProducts.length === 0) {
-      await query(
+      await queryImpl(
         `UPDATE orders SET printrove_submission_status = 'skipped', updated_at = now() WHERE id = $1`,
         [orderId]
       );
@@ -2464,32 +2503,33 @@ export async function submitOrderToPrintrove(
       method: 'POST',
       body: payload,
       idempotencyKey: claimed.printrove_idempotency_key || `trevori-${claimed.id}`,
+      maxRetries: 0,
       fetchImpl,
     });
 
     const pOrder = data?.order || {};
-    const updatedOrder = await applyPrintroveOrderPayloadToDb(claimed.id, pOrder, 'submitted');
+    const updatedOrder = await applyOrderPayloadImpl(claimed.id, pOrder, 'submitted', queryImpl);
 
     // Mirror order to Shopify Admin API if configured (non-blocking)
     if (isShopifyAdminConfigured() && !updatedOrder?.shopify_order_id) {
       syncOrderToShopifyAdmin(mapOrderRowInternal(updatedOrder || claimed))
         .then(async (sRes) => {
           if (sRes?.synced) {
-            await query(
+            await queryImpl(
               `UPDATE orders SET shopify_order_id = $2, shopify_order_name = $3, shopify_sync_status = 'synced', shopify_last_error = null WHERE id = $1`,
               [claimed.id, sRes.shopifyOrderId, sRes.shopifyOrderName]
             );
           }
         })
         .catch(async (err) => {
-          await query(
+          await queryImpl(
             `UPDATE orders SET shopify_sync_status = 'failed', shopify_last_error = $2 WHERE id = $1`,
             [claimed.id, err?.message || 'Shopify order mirror failed']
           ).catch(() => {});
         });
     }
 
-    await logSyncEvent('order_submit', 'success', {
+    await logSyncEventImpl('order_submit', 'success', {
       orderId: claimed.id,
       printroveOrderId: pOrder.id,
       printroveOrderNumber: pOrder.orderNumber,
@@ -2505,6 +2545,11 @@ export async function submitOrderToPrintrove(
       order: updatedOrder,
     };
   } catch (err) {
+    // An uncertain response may have created the order. Hold the claim until
+    // its reference is reconciled with Printrove.
+    if (!(err instanceof PrintroveApiError) || err.retryable || err.status >= 500) {
+      return { submitted: false, reconciliationRequired: true, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN' };
+    }
     // Reconcile if Printrove reports the reference_number already exists!
     if (err instanceof PrintroveApiError && err.errorCode === 'DUPLICATE_REFERENCE') {
       try {
@@ -2513,7 +2558,7 @@ export async function submitOrderToPrintrove(
           { fetchImpl }
         );
         if (lookup?.data?.order) {
-          const reconciled = await applyPrintroveOrderPayloadToDb(claimed.id, lookup.data.order, 'submitted');
+          const reconciled = await applyOrderPayloadImpl(claimed.id, lookup.data.order, 'submitted', queryImpl);
           return {
             submitted: true,
             reconciled: true,
@@ -2526,6 +2571,7 @@ export async function submitOrderToPrintrove(
       } catch (lookupErr) {
         console.warn('[Printrove] Failed reconciling DUPLICATE_REFERENCE:', lookupErr?.message || lookupErr);
       }
+      return { submitted: false, reconciliationRequired: true, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN' };
     }
 
     const errorCode = err?.errorCode || err?.code || 'ORDER_SUBMISSION_FAILED';
@@ -2538,7 +2584,7 @@ export async function submitOrderToPrintrove(
         ? new Date(Date.now() + backoffMinutes * 60 * 1000)
         : null;
 
-    await query(
+    await queryImpl(
       `UPDATE orders
        SET printrove_submission_status = 'failed',
            printrove_error_code = $2,
@@ -2550,7 +2596,7 @@ export async function submitOrderToPrintrove(
       [claimed.id, String(errorCode).slice(0, 80), String(message).slice(0, 1000), nextRetryCount, nextRetryAt]
     );
 
-    await logSyncEvent(
+    await logSyncEventImpl(
       'order_submit',
       'failed',
       { orderId: claimed.id, errorCode, details: err?.details || null },
@@ -2655,7 +2701,12 @@ export async function syncAllActivePrintroveOrders({ fetchImpl = fetch } = {}) {
   // 1. Retry any eligible failed submissions
   const retryRes = await query(
     `SELECT id FROM orders
-     WHERE status NOT IN ('pending', 'cancelled')
+     WHERE status = 'paid'
+       AND paid_at IS NOT NULL AND paid_at <= now() AND isfinite(paid_at)
+       AND total_inr > 0
+       AND UPPER(BTRIM(currency)) = 'INR'
+       AND NULLIF(BTRIM(razorpay_order_id), '') IS NOT NULL
+       AND NULLIF(BTRIM(razorpay_payment_id), '') IS NOT NULL
        AND printrove_order_id IS NULL
        AND printrove_submission_status = 'failed'
        AND printrove_retry_count < 8

@@ -50,7 +50,12 @@ import {
   verifyRazorpayWebhookSignature,
 } from './razorpay.mjs';
 import { computeOrderTotals, findCoupon, matchesExpectedOrderTotal } from './pricing.mjs';
-import { confirmCapturedPayment, shouldAutoSubmitSupplier } from './paymentFlow.mjs';
+import {
+  confirmCapturedPayment,
+  markCapturedPaymentOnce,
+  processRazorpayWebhookEvent,
+  shouldAutoSubmitSupplier,
+} from './paymentFlow.mjs';
 import { createBackup, exportStoreData, listBackups } from './backup.mjs';
 import {
   PrintroveApiError,
@@ -1117,13 +1122,7 @@ async function handleVerifyPayment(req, res) {
       'SELECT id, total_inr, currency, status, razorpay_payment_id FROM orders WHERE razorpay_order_id = $1 LIMIT 1',
       [orderId]
     )).rows[0] || null,
-    markPaidOnce: async (orderId, paymentId) => (await query(
-      `UPDATE orders SET status = 'paid', razorpay_payment_id = $2,
-       paid_at = COALESCE(paid_at, now()), updated_at = now()
-       WHERE razorpay_order_id = $1 AND status = 'pending' AND razorpay_payment_id IS NULL
-       RETURNING id, total_inr, currency, status, razorpay_payment_id`,
-      [orderId, paymentId]
-    )).rows[0] || null,
+    markPaidOnce: (orderId, paymentId) => markCapturedPaymentOnce(getPool(), orderId, paymentId),
   });
   if (!confirmation.ok) throw new AuthError(confirmation.error, confirmation.status);
   const order = confirmation.order;
@@ -1180,48 +1179,48 @@ async function handleRazorpayWebhook(req, res) {
   const event = rawBody ? JSON.parse(rawBody) : {};
   const eventType = String(event?.event || '');
   const paymentEntity = event?.payload?.payment?.entity || {};
+  const refundEntity = event?.payload?.refund?.entity || {};
   const orderEntity = event?.payload?.order?.entity || {};
   const razorpayOrderId = paymentEntity.order_id || orderEntity.id || '';
   const razorpayPaymentId = paymentEntity.id || '';
-  const eventKey = `razorpay:${event?.account_id || 'acct'}:${eventType}:${razorpayOrderId}:${razorpayPaymentId || event?.created_at || ''}`;
+  const eventKey = `razorpay:${event?.account_id || 'acct'}:${eventType}:${razorpayOrderId}:${refundEntity.id || razorpayPaymentId || event?.created_at || ''}`;
 
-  if (isDatabaseConfigured()) {
-    await ensureSchema();
-    const dedup = await query(
-      `INSERT INTO webhook_events (id, provider, event_type, payload)
-       VALUES ($1, 'razorpay', $2, $3)
-       ON CONFLICT (id) DO NOTHING
-       RETURNING id`,
-      [eventKey, eventType, JSON.stringify(event)]
-    );
-    if (dedup.rows.length === 0) {
-      sendJson(res, 200, { ok: true, duplicate: true });
-      return;
-    }
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Razorpay webhook cannot be acknowledged because event storage is unavailable.');
+  }
 
-    if (eventType === 'payment.captured' && razorpayOrderId && paymentEntity.status === 'captured') {
-      const { rows } = await query(
-        `UPDATE orders
-         SET status = 'paid',
-             razorpay_payment_id = $2,
-             paid_at = COALESCE(paid_at, now()),
-             updated_at = now()
-         WHERE razorpay_order_id = $1 AND status = 'pending'
-           AND razorpay_payment_id IS NULL AND currency = $3
-           AND total_inr * 100 = $4
-         RETURNING id`,
-        [razorpayOrderId, razorpayPaymentId, paymentEntity.currency, Number(paymentEntity.amount)]
-      );
-      const orderId = rows[0]?.id;
-      if (orderId && shouldAutoSubmitSupplier({ orderStatus: 'paid' })) {
-        const printrove = await submitOrderToPrintrove(orderId).catch((err) => ({
-          submitted: false,
-          error: err?.message,
-        }));
-        sendJson(res, 200, { ok: true, orderId, printrove });
-        return;
-      }
-    }
+  await ensureSchema();
+  const processed = await processRazorpayWebhookEvent({
+    pool: getPool(),
+    eventKey,
+    eventType,
+    eventPayload: event,
+    payment: {
+      orderId: razorpayOrderId,
+      paymentId: razorpayPaymentId,
+      status: paymentEntity.status,
+      currency: paymentEntity.currency,
+      amount: paymentEntity.amount,
+      amountRefunded: paymentEntity.amount_refunded,
+      refundStatus: paymentEntity.refund_status,
+      refundPaymentId: refundEntity.payment_id,
+      refundId: refundEntity.id,
+      refundAmount: refundEntity.amount,
+      refundCurrency: refundEntity.currency,
+    },
+  });
+  if (processed.duplicate) {
+    sendJson(res, 200, { ok: true, duplicate: true });
+    return;
+  }
+
+  if (processed.orderId && shouldAutoSubmitSupplier({ orderStatus: 'paid' })) {
+    const printrove = await submitOrderToPrintrove(processed.orderId).catch((err) => ({
+      submitted: false,
+      error: err?.message,
+    }));
+    sendJson(res, 200, { ok: true, orderId: processed.orderId, printrove });
+    return;
   }
 
   sendJson(res, 200, { ok: true });
