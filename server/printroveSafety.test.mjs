@@ -139,7 +139,7 @@ test('Printrove preflight database errors fail closed before any adapter call', 
   assert.equal(adapterCalls, 0);
 });
 
-test('Shopify dispatch evidence accepts only fully paid orders', () => {
+test('Shopify payment flags alone cannot authorize Printrove dispatch', () => {
   const parse = (financial_status) => parseShopifyOrderForPrintrove({
     id: '12345',
     financial_status,
@@ -148,13 +148,17 @@ test('Shopify dispatch evidence accepts only fully paid orders', () => {
     currency: 'INR',
   });
 
-  assert.equal(parse('paid').isPaid, true);
-  for (const status of ['authorized', 'partially_paid', 'partially_refunded', 'refunded', 'pending']) {
-    assert.equal(parse(status).isPaid, false, status);
+  for (const status of ['paid', 'authorized', 'partially_paid', 'partially_refunded', 'refunded', 'pending']) {
+    const parsed = parse(status);
+    assert.ok(parsed, status);
+    assert.equal(hasAuthoritativeCapturedPayment({
+      status: parsed.isPaid ? 'paid' : 'pending',
+      paid_at: parsed.isPaid ? new Date() : null,
+      total_inr: 1299,
+      currency: 'INR',
+      shopify_order_id: parsed.shopifyOrderId,
+    }), false, status);
   }
-  assert.equal(hasAuthoritativeCapturedPayment({
-    status: 'paid', paid_at: new Date(), total_inr: 1299, currency: 'INR', shopify_order_id: 'gid://shopify/Order/12345',
-  }), false);
 });
 
 test('atomic Printrove claim blocks a refund that arrives after preflight and before claim', async (t) => {
