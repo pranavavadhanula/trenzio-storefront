@@ -7,7 +7,8 @@
  */
 import crypto from 'node:crypto';
 import { handlePreviewDatabaseDiagnostic } from './previewDatabaseDiagnostic.mjs';
-import { DatabaseNotConfiguredError, ensureSchema, getPool, isDatabaseConfigured, query } from './db.mjs';
+import { DatabaseNotConfiguredError, getPool, isDatabaseConfigured, query } from './db.mjs';
+import { assertPaymentSchemaReady } from './paymentSchema.mjs';
 import {
   AuthError,
   assertPasswordStrength,
@@ -49,13 +50,14 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from './razorpay.mjs';
-import { computeOrderTotals, findCoupon, matchesExpectedOrderTotal } from './pricing.mjs';
+import { computeVerifiedCartTotals, matchesExpectedOrderTotal } from './pricing.mjs';
 import {
   confirmCapturedPayment,
+  handoffCapturedPayment,
+  shouldAutoSubmitSupplier,
   markCapturedPaymentOnce,
   orderTotalPaise,
   processRazorpayWebhookEvent,
-  shouldAutoSubmitSupplier,
 } from './paymentFlow.mjs';
 import { createBackup, exportStoreData, listBackups } from './backup.mjs';
 import {
@@ -927,11 +929,11 @@ function sanitizeLineItems(items) {
   });
 }
 
-async function resolveAuthoritativeLineItems(sanitizedItems, { req } = {}) {
+async function resolveAuthoritativeLineItems(sanitizedItems, { req, readOnly = false } = {}) {
   const resolved = [];
   for (const item of sanitizedItems) {
     if (item.source === 'printrove') {
-      const serverItem = await resolvePrintroveLineItem(item);
+      const serverItem = await resolvePrintroveLineItem(item, { readOnly });
       if (!serverItem) {
         throw new AuthError(`"${item.name}" is currently unavailable or unpublished.`, 400);
       }
@@ -962,7 +964,10 @@ function decodeJsonValue(value) {
 
 function samePersistedCheckout(existing, { items, couponCode, totals, shippingDetails }) {
   return Number(existing.total_inr) === totals.totalINR &&
-    String(existing.currency || 'INR').toUpperCase() === 'INR' &&
+    existing.total_paise === orderTotalPaise(totals.totalINR) && existing.currency === 'INR' &&
+    existing.payment_status === 'pending' && existing.lifecycle_state === 'PAYMENT_PENDING' &&
+    existing.refund_status === 'none' && existing.refunded_paise === 0 &&
+    existing.razorpay_payment_id === null && existing.paid_at === null &&
     (existing.coupon_code || null) === (couponCode || null) &&
     canonicalJson(decodeJsonValue(existing.items)) === canonicalJson(items) &&
     canonicalJson(decodeJsonValue(existing.shipping_details)) === canonicalJson(shippingDetails);
@@ -974,14 +979,17 @@ async function handleCreateOrder(req, res) {
   }
   const body = await readJsonBody(req);
   const sanitized = sanitizeLineItems(body.items);
-  const items = await resolveAuthoritativeLineItems(sanitized, { req });
+  await assertPaymentSchemaReady(getPool(), {
+    checkout: true, catalog: sanitized.some(item => item.source === 'printrove'),
+  });
+  const items = await resolveAuthoritativeLineItems(sanitized, { req, readOnly: true });
   const couponCode = cleanText(body.couponCode, 40).toUpperCase();
   const idempotencyKey = cleanText(
     body.idempotencyKey || req.headers?.['idempotency-key'] || '',
     120
   );
 
-  const session = await getSession(req).catch(() => null);
+  const session = await getSession(req);
   const shipping = sanitizeShippingDetails(body, body.customer, session);
   const containsPrintrove = items.some(
     (item) => item.source === 'printrove' || String(item.productId || '').startsWith('printrove-')
@@ -1004,9 +1012,7 @@ async function handleCreateOrder(req, res) {
     }
   }
 
-  const subtotalINR = items.reduce((sum, item) => sum + item.unitPriceINR * item.quantity, 0);
-  const coupon = findCoupon(couponCode, subtotalINR);
-  const totals = computeOrderTotals(subtotalINR, coupon);
+  const { coupon, totals } = computeVerifiedCartTotals(items, couponCode);
   if (!Number.isSafeInteger(totals.totalINR) || totals.totalINR <= 0 || !Number.isSafeInteger(totals.totalINR * 100)) {
     throw new AuthError('This order is not payable. Please review your bag.', 400);
   }
@@ -1022,13 +1028,18 @@ async function handleCreateOrder(req, res) {
 
   // Persist an internal pending record before opening payment. This makes order
   // history durable before the customer can authorize a charge.
-  await ensureSchema();
-  let publicOrderId = generateOrderId();
-  const existingIdempotency = idempotencyKey
-    ? await query('SELECT id, razorpay_order_id, total_inr, currency, status, items, coupon_code, shipping_details FROM orders WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey])
-    : { rows: [] };
-  if (existingIdempotency.rows[0]) {
-    const existing = existingIdempotency.rows[0];
+  const publicOrderId = generateOrderId();
+  const customerId = session?.user_id ?? null;
+  // A client-provided retry key cannot grant access to another account.
+  const findReservation = async () => idempotencyKey ? (await query(
+    `SELECT id, razorpay_order_id, total_inr, total_paise, currency, status, items, coupon_code,
+            shipping_details, payment_status, lifecycle_state, refund_status, refunded_paise,
+            razorpay_payment_id, paid_at
+       FROM orders WHERE idempotency_key = $1 AND user_id IS NOT DISTINCT FROM $2 LIMIT 1`,
+    [idempotencyKey, customerId]
+  )).rows[0] : null;
+  const existing = await findReservation();
+  if (existing) {
     if (existing.status === 'pending' && existing.razorpay_order_id &&
       samePersistedCheckout(existing, { items, couponCode: coupon?.code || null, totals, shippingDetails: shippingRecord })) {
       sendJson(res, 200, {
@@ -1044,27 +1055,23 @@ async function handleCreateOrder(req, res) {
     throw new AuthError('This checkout attempt has already been used. Start checkout again.', 409);
   }
 
-  await query(
+  const persisted = await query(
     `INSERT INTO orders (
        id, user_id, customer_name, customer_email, customer_phone, items,
        coupon_code, subtotal_inr, discount_inr, shipping_inr, total_inr, total_paise,
        currency, status, payment_status, lifecycle_state, shipping_address, shipping_details, idempotency_key,
        printrove_submission_status
      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,'INR','pending','pending','PAYMENT_PENDING',$12,$13,$14,$15)
-     ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
-    [publicOrderId, session?.user_id || null, shipping.name, shipping.email, shipping.phone,
+     ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id`,
+    [publicOrderId, customerId, shipping.name, shipping.email, shipping.phone,
       JSON.stringify(items), coupon?.code || null, totals.subtotalINR, totals.discountINR,
       totals.shippingINR, totals.totalINR, shipping.formattedAddress,
       JSON.stringify(shippingRecord),
       idempotencyKey || null, containsPrintrove ? 'pending' : 'none', totalPaise]
   );
 
-  const persisted = await query('SELECT id, razorpay_order_id FROM orders WHERE id = $1 LIMIT 1', [publicOrderId]);
   if (!persisted.rows[0]) {
-    const conflict = idempotencyKey
-      ? await query('SELECT id, razorpay_order_id, total_inr, currency, status, items, coupon_code, shipping_details FROM orders WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey])
-      : { rows: [] };
-    const prior = conflict.rows[0];
+    const prior = await findReservation();
     if (prior?.status === 'pending' && prior.razorpay_order_id &&
       samePersistedCheckout(prior, { items, couponCode: coupon?.code || null, totals, shippingDetails: shippingRecord })) {
       sendJson(res, 200, { orderId: prior.razorpay_order_id, publicOrderId: prior.id,
@@ -1088,6 +1095,10 @@ async function handleCreateOrder(req, res) {
   let razorpayOrder;
   try {
     razorpayOrder = await createRazorpayOrder({ amountINR: totals.totalINR, currency: 'INR', receipt: body.receipt, notes });
+    if (typeof razorpayOrder.orderId !== 'string' || !razorpayOrder.orderId.trim() ||
+        razorpayOrder.amount !== totalPaise || razorpayOrder.currency !== 'INR') {
+      throw new AuthError('The payment provider returned an inconsistent order.', 502);
+    }
     const updated = await query(
       `UPDATE orders SET razorpay_order_id = $2, updated_at = now()
        WHERE id = $1 AND status = 'pending' AND razorpay_order_id IS NULL RETURNING id`,
@@ -1113,7 +1124,11 @@ async function handleVerifyPayment(req, res) {
   if (!isDatabaseConfigured()) {
     throw new DatabaseNotConfiguredError('Payment was received, but order storage is unavailable. Support must reconcile this payment.');
   }
-  await ensureSchema();
+  await assertPaymentSchemaReady(getPool(), {
+    checkout: true,
+    handoff: shouldAutoSubmitSupplier({ orderStatus: 'paid' }),
+  });
+  const customerId = (await getSession(req))?.user_id ?? null;
   const confirmation = await confirmCapturedPayment({
     orderId: body.razorpay_order_id,
     paymentId: body.razorpay_payment_id,
@@ -1121,10 +1136,12 @@ async function handleVerifyPayment(req, res) {
     verifySignature: verifyRazorpayPaymentSignature,
     fetchPayment: fetchRazorpayPayment,
     getOrder: async (orderId) => (await query(
-      'SELECT id, total_inr, total_paise, currency, status, payment_status, refund_status, refunded_paise, paid_at, lifecycle_state, razorpay_payment_id, razorpay_order_id FROM orders WHERE razorpay_order_id = $1 LIMIT 1',
-      [orderId]
+      `SELECT id, total_inr, total_paise, currency, status, payment_status, refund_status, refunded_paise,
+              paid_at, lifecycle_state, razorpay_payment_id, razorpay_order_id
+       FROM orders WHERE razorpay_order_id = $1 AND user_id IS NOT DISTINCT FROM $2 LIMIT 1`,
+      [orderId, customerId]
     )).rows[0] || null,
-    markPaidOnce: (orderId, paymentId, amount, currency) => markCapturedPaymentOnce(getPool(), orderId, paymentId, amount, currency),
+    markPaidOnce: (orderId, paymentId, amount, currency) => markCapturedPaymentOnce(getPool(), orderId, paymentId, amount, currency, customerId),
   });
   if (!confirmation.ok) throw new AuthError(confirmation.error, confirmation.status);
   const order = confirmation.order;
@@ -1135,15 +1152,7 @@ async function handleVerifyPayment(req, res) {
   }
 
   const publicOrderId = order.id;
-  let printroveResult = null;
-
-  if (publicOrderId && shouldAutoSubmitSupplier({ orderStatus: order.status })) {
-        printroveResult = await submitOrderToPrintrove(publicOrderId).catch((err) => ({
-          submitted: false,
-          errorCode: err?.errorCode || 'ORDER_SUBMISSION_FAILED',
-          error: err?.message || 'Printrove fulfillment queued for retry.',
-        }));
-  }
+  const printroveResult = await handoffCapturedPayment(confirmation, submitOrderToPrintrove);
 
   sendJson(res, 200, {
     verified: true,
@@ -1191,7 +1200,9 @@ async function handleRazorpayWebhook(req, res) {
     throw new DatabaseNotConfiguredError('Razorpay webhook cannot be acknowledged because event storage is unavailable.');
   }
 
-  await ensureSchema();
+  await assertPaymentSchemaReady(getPool(), {
+    handoff: eventType === 'payment.captured' && shouldAutoSubmitSupplier({ orderStatus: 'paid' }),
+  });
   const processed = await processRazorpayWebhookEvent({
     pool: getPool(),
     eventKey,
@@ -1216,16 +1227,13 @@ async function handleRazorpayWebhook(req, res) {
     return;
   }
 
-  if (processed.orderId && shouldAutoSubmitSupplier({ orderStatus: 'paid' })) {
-    const printrove = await submitOrderToPrintrove(processed.orderId).catch((err) => ({
-      submitted: false,
-      error: err?.message,
-    }));
-    sendJson(res, 200, { ok: true, orderId: processed.orderId, printrove });
-    return;
-  }
-
-  sendJson(res, 200, { ok: true });
+  const printrove = await handoffCapturedPayment(processed, submitOrderToPrintrove);
+  sendJson(res, 200, printrove
+    ? { ok: true, orderId: processed.orderId, printrove: {
+        submitted: Boolean(printrove.submitted), skipped: Boolean(printrove.skipped),
+        reconciliationRequired: Boolean(printrove.reconciliationRequired),
+      } }
+    : { ok: true });
 }
 
 async function handlePrintroveWebhookRoute(req, res) {
@@ -1241,35 +1249,30 @@ async function handleShopifyOrderWebhookRoute(req, res) {
   const webhookId = String(req.headers?.['x-shopify-webhook-id'] || '');
   const result = await ingestShopifyOrderWebhook({ rawBody, hmacHeader, webhookId });
 
-  let printrove = null;
-  if (result.shouldSubmitToPrintrove && result.orderId) {
-    printrove = await submitOrderToPrintrove(result.orderId).catch((err) => ({
-      submitted: false,
-      errorCode: err?.errorCode || 'ORDER_SUBMISSION_FAILED',
-      error: err?.message || 'Printrove submission queued for retry.',
-    }));
-  }
-
-  sendJson(res, 200, { ok: true, ...result, printrove });
+  sendJson(res, 200, { ok: true, ...result, printrove: null });
 }
 
 async function handleCartVerify(req, res) {
   const body = await readJsonBody(req);
-  const sanitized = sanitizeLineItems(body.items);
-  const items = await resolveAuthoritativeLineItems(sanitized, { req });
-  const couponCode = cleanText(body.couponCode, 40).toUpperCase();
-  const coupon = couponCode ? findCoupon(couponCode) : null;
-  const totals = computeOrderTotals(items, coupon);
+  const sanitized = sanitizeLineItems(body?.items);
+  const hasPrintrove = sanitized.some((item) => item.source === 'printrove');
+  const useDbCatalog = hasPrintrove && isDatabaseConfigured();
+  if (useDbCatalog) {
+    await assertPaymentSchemaReady(getPool(), { catalog: true });
+  }
+  const items = await resolveAuthoritativeLineItems(sanitized, { req, readOnly: useDbCatalog });
+  const couponCode = cleanText(body?.couponCode, 40).toUpperCase();
+  const { coupon, totals } = computeVerifiedCartTotals(items, couponCode);
 
   let serviceableCouriers = null;
-  const pincode = cleanText(body.pincode, 10).replace(/\D/g, '');
+  const pincode = cleanText(body?.pincode, 10).replace(/\D/g, '');
   if (pincode && /^\d{6}$/.test(pincode)) {
     const totalWeightGrams = items.reduce(
       (sum, item) => sum + (Number(item.weightGrams || 350) * Number(item.quantity || 1)),
       0
     );
     serviceableCouriers = await checkPrintroveServiceability({
-      country: cleanText(body.country || 'India', 60) || 'India',
+      country: cleanText(body?.country || 'India', 60) || 'India',
       pincode,
       weightGrams: Math.max(150, totalWeightGrams),
       cod: false,
@@ -1430,7 +1433,7 @@ async function handleAdminOrders(req, res) {
     conditions.push(`status = $${params.length}`);
   }
 
-  if (submissionStatus && ['none', 'pending', 'submitting', 'submitted', 'failed', 'skipped'].includes(submissionStatus)) {
+  if (submissionStatus && ['none', 'pending', 'manual_review', 'submitting', 'submitted', 'failed', 'skipped'].includes(submissionStatus)) {
     params.push(submissionStatus);
     conditions.push(`printrove_submission_status = $${params.length}`);
   }
@@ -1558,8 +1561,13 @@ async function handlePrintroveStatus(req, res) {
 
 async function handleAdminOrderPrintroveSubmit(req, res, orderId) {
   await requireAdmin(req);
-  const result = await submitOrderToPrintrove(cleanText(orderId, 80), { forceRetry: true });
-  const { rows } = await query('SELECT * FROM orders WHERE id = $1', [cleanText(orderId, 80)]);
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Order submission requires a database connection.');
+  }
+  await assertPaymentSchemaReady(getPool(), { handoff: true });
+  const cleanOrderId = cleanText(orderId, 80);
+  const result = await submitOrderToPrintrove(cleanOrderId, { forceRetry: true });
+  const { rows } = await query('SELECT * FROM orders WHERE id = $1', [cleanOrderId]);
   sendJson(res, result.submitted ? 200 : 422, {
     ...result,
     order: rows[0] ? mapOrderRow(rows[0]) : null,
@@ -1568,6 +1576,10 @@ async function handleAdminOrderPrintroveSubmit(req, res, orderId) {
 
 async function handleAdminOrderPrintroveSync(req, res, orderId) {
   await requireAdmin(req);
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Order synchronization requires a database connection.');
+  }
+  await assertPaymentSchemaReady(getPool(), { handoff: true });
   const updated = await syncOrderStatusFromPrintrove(cleanText(orderId, 80));
   if (!updated) throw new AuthError('Order not found.', 404);
   sendJson(res, 200, { ok: true, order: mapOrderRow(updated) });
@@ -1575,12 +1587,17 @@ async function handleAdminOrderPrintroveSync(req, res, orderId) {
 
 async function handleAdminOrderPrintroveCancel(req, res, orderId) {
   await requireAdmin(req);
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Order cancellation requires a database connection.');
+  }
+  await assertPaymentSchemaReady(getPool(), { handoff: true });
   const body = await readJsonBody(req).catch(() => ({}));
+  const cleanOrderId = cleanText(orderId, 80);
   const result = await cancelPrintroveOrder(
-    cleanText(orderId, 80),
+    cleanOrderId,
     cleanText(body.reason || 'Cancelled by merchant admin', 240)
   );
-  const { rows } = await query('SELECT * FROM orders WHERE id = $1', [cleanText(orderId, 80)]);
+  const { rows } = await query('SELECT * FROM orders WHERE id = $1', [cleanOrderId]);
   sendJson(res, 200, { ok: true, ...result, order: rows[0] ? mapOrderRow(rows[0]) : null });
 }
 
@@ -1701,26 +1718,22 @@ async function handleAdminPrintroveLogs(req, res) {
 
 async function handleAdminPrintroveSyncOrders(req, res) {
   await requireAdmin(req);
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseNotConfiguredError('Order synchronization requires a database connection.');
+  }
+  await assertPaymentSchemaReady(getPool(), { handoff: true });
   const shopifyPoll = await pollShopifyPaidOrdersIntoDb(20).catch((err) => ({
     polled: 0,
     ingested: 0,
+    heldForReview: 0,
     orderIdsToSubmit: [],
     error: err?.message,
   }));
-  const shopifySubmissions = [];
-  for (const oid of shopifyPoll.orderIdsToSubmit || []) {
-    const sub = await submitOrderToPrintrove(oid).catch((err) => ({
-      orderId: oid,
-      submitted: false,
-      error: err?.message,
-    }));
-    shopifySubmissions.push(sub);
-  }
   const orderSync = await syncAllActivePrintroveOrders();
   sendJson(res, 200, {
     ok: true,
     shopifyPoll,
-    shopifySubmissions,
+    shopifySubmissions: [],
     orderSync,
   });
 }
@@ -1769,17 +1782,13 @@ export async function handleApiRequest(req, res) {
   const method = String(req.method || 'GET').toUpperCase();
 
   try {
-    // This authenticated, Preview-only check must run before schema initialization.
+    // This authenticated, Preview-only check is independent of application tables.
     if (path === '/api/internal/preview-database-identity') {
       await handlePreviewDatabaseDiagnostic(req, res);
       return true;
     }
     if (!path.startsWith('/api/webhooks/')) {
       assertSameOrigin(req);
-    }
-
-    if (isDatabaseConfigured()) {
-      await ensureSchema();
     }
 
     const route = async (handler) => {
@@ -2026,6 +2035,10 @@ export async function handleApiRequest(req, res) {
   } catch (err) {
     // Check by name/status as well as instanceof: Vite bundles the config and
     // can create duplicate class identities in development.
+    if (['42P01', '42703'].includes(err?.code)) {
+      sendJson(res, 503, { error: 'Required application storage is not initialized. Contact support.' });
+      return true;
+    }
     const status = Number(err?.status);
     const isKnown =
       err instanceof AuthError ||
@@ -2037,6 +2050,7 @@ export async function handleApiRequest(req, res) {
       err instanceof PrintroveApiError ||
       err?.name === 'AuthError' ||
       err?.name === 'DatabaseNotConfiguredError' ||
+      err?.name === 'PaymentSchemaNotReadyError' ||
       err?.name === 'MailNotConfiguredError' ||
       err?.name === 'MailDeliveryError' ||
       err?.name === 'RazorpayConfigError' ||

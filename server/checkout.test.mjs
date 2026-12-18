@@ -816,3 +816,144 @@ test('POST /api/shopify/graphql reports 503 when unconfigured, 402 when store un
   assert.equal(ok.status, 200);
   assert.equal(ok.json.data.shop.name, 'TREVORI');
 });
+
+test('/api/cart/verify and /api/v1/checkout/quote compute authoritative totals, coupons, and reject invalid carts', async (t) => {
+  const keys = ['SHOPIFY_STORE_DOMAIN', 'SHOPIFY_STOREFRONT_TOKEN', 'SHOPIFY_STOREFRONT_PRIVATE_TOKEN', 'VERCEL_ENV'];
+  const prior = new Map(keys.map((key) => [key, process.env[key]]));
+  delete process.env.VERCEL_ENV;
+  delete process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN;
+  process.env.SHOPIFY_STORE_DOMAIN = 'trevori-cart-test.myshopify.com';
+  process.env.SHOPIFY_STOREFRONT_TOKEN = 'synthetic-storefront-token';
+  const originalFetch = globalThis.fetch;
+
+  let currentUnitPrice = '1299';
+  globalThis.fetch = async () => new Response(JSON.stringify({ data: { node: {
+    id: 'gid://shopify/ProductVariant/44',
+    title: 'L / Noir',
+    sku: 'SKU44',
+    price: { amount: currentUnitPrice, currencyCode: 'INR' },
+    availableForSale: true,
+    quantityAvailable: 5,
+    selectedOptions: [{ name: 'Size', value: 'L' }, { name: 'Color', value: 'Noir' }],
+    product: {
+      id: 'gid://shopify/Product/44',
+      title: 'Noir Oversized Tee',
+      handle: 'noir-oversized-tee',
+      availableForSale: true,
+      images: { edges: [{ node: { url: 'https://cdn.shopify.com/noir.jpg' } }] },
+    },
+  } } }), { status: 200 });
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of prior) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const postQuote = async (url, body) => {
+    let statusCode = 200;
+    const headers = {};
+    let rawBody = '';
+    await handleApiRequest(
+      { method: 'POST', url, headers: {}, body },
+      {
+        setHeader(name, value) { headers[String(name).toLowerCase()] = value; },
+        getHeader(name) { return headers[String(name).toLowerCase()]; },
+        get statusCode() { return statusCode; },
+        set statusCode(code) { statusCode = code; },
+        end(chunk) { rawBody = String(chunk || ''); },
+      }
+    );
+    return { status: statusCode, json: JSON.parse(rawBody) };
+  };
+
+  for (const url of ['/api/cart/verify', '/api/v1/checkout/quote']) {
+    const emptyRes = await postQuote(url, { items: [] });
+    assert.equal(emptyRes.status, 400);
+
+    const invalidRes = await postQuote(url, {
+      items: [{ productId: 'gid://shopify/Product/44', name: 'Tee', quantity: 0, unitPriceINR: 1299 }],
+    });
+    assert.equal(invalidRes.status, 400);
+
+    currentUnitPrice = '900';
+    const belowMinCoupon = await postQuote(url, {
+      items: [{
+        productId: 'gid://shopify/Product/44',
+        selectedVariantId: 'gid://shopify/ProductVariant/44',
+        name: 'Tampered',
+        quantity: 1,
+        unitPriceINR: 1,
+      }],
+      couponCode: 'TREVORI200',
+    });
+    assert.equal(belowMinCoupon.status, 200);
+    assert.equal(belowMinCoupon.json.coupon, null);
+    assert.deepEqual(belowMinCoupon.json.totals, {
+      subtotalINR: 900,
+      discountINR: 0,
+      shippingINR: 150,
+      totalINR: 1050,
+    });
+
+    currentUnitPrice = '1299';
+    const validCoupon = await postQuote(url, {
+      items: [{
+        productId: 'gid://shopify/Product/44',
+        selectedVariantId: 'gid://shopify/ProductVariant/44',
+        name: 'Tampered',
+        quantity: 1,
+        unitPriceINR: 1,
+      }],
+      couponCode: 'TREVORI200',
+    });
+    assert.equal(validCoupon.status, 200);
+    assert.equal(validCoupon.json.coupon?.code, 'TREVORI200');
+    assert.deepEqual(validCoupon.json.totals, {
+      subtotalINR: 1299,
+      discountINR: 200,
+      shippingINR: 150,
+      totalINR: 1249,
+    });
+
+    const invalidCoupon = await postQuote(url, {
+      items: [{
+        productId: 'gid://shopify/Product/44',
+        selectedVariantId: 'gid://shopify/ProductVariant/44',
+        name: 'Noir Oversized Tee',
+        quantity: 1,
+        unitPriceINR: 1299,
+      }],
+      couponCode: 'NOTVALID',
+    });
+    assert.equal(invalidCoupon.status, 200);
+    assert.equal(invalidCoupon.json.coupon, null);
+    assert.deepEqual(invalidCoupon.json.totals, {
+      subtotalINR: 1299,
+      discountINR: 0,
+      shippingINR: 150,
+      totalINR: 1449,
+    });
+
+    const freeShipWithDiscount = await postQuote(url, {
+      items: [{
+        productId: 'gid://shopify/Product/44',
+        selectedVariantId: 'gid://shopify/ProductVariant/44',
+        name: 'Noir Oversized Tee',
+        quantity: 2,
+        unitPriceINR: 1,
+      }],
+      couponCode: 'TREVORI500',
+    });
+    assert.equal(freeShipWithDiscount.status, 200);
+    assert.equal(freeShipWithDiscount.json.coupon?.code, 'TREVORI500');
+    assert.deepEqual(freeShipWithDiscount.json.totals, {
+      subtotalINR: 2598,
+      discountINR: 500,
+      shippingINR: 0,
+      totalINR: 2098,
+    });
+  }
+});

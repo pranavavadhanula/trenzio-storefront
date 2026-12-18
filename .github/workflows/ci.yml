@@ -32,3 +32,19 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Ensure PostgreSQL 17 is available for disposable integration tests
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/lib/postgresql/17/bin/initdb ] && command -v apt-get >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y postgresql-17
+          fi
+
+      - name: Run disposable PostgreSQL 17 integration tests
+        run: node scripts/run-pg17-tests.mjs --allow-missing

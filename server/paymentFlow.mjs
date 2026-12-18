@@ -13,6 +13,24 @@ export function shouldAutoSubmitSupplier({ environment = process.env.VERCEL_ENV,
   return environment === 'production' && orderStatus === 'paid';
 }
 
+// Only a committed transition can initiate automatic handoff. A distinct
+// event for a capture already applied by the browser is still recorded.
+export async function handoffCapturedPayment(result, submit, environment = process.env.VERCEL_ENV) {
+  if (result?.duplicate !== false || result.reconciliationRequired) return null;
+  const callback = result.ok === true && result.order?.status === 'paid' &&
+    result.order.payment_status === 'captured' && result.order.lifecycle_state === 'PAYMENT_VERIFIED' &&
+    result.order.refund_status === 'none' && result.order.refunded_paise === 0;
+  const id = callback ? result.order.id : result.captureApplied === true ? result.orderId : null;
+  if (!id || !shouldAutoSubmitSupplier({ environment, orderStatus: 'paid' })) return null;
+  try {
+    return await submit(id);
+  } catch {
+    // Capture is durable. Do not retry the provider from this request or
+    // return raw storage/provider errors to the customer.
+    return { submitted: false, reconciliationRequired: true, errorCode: 'ORDER_SUBMISSION_FAILED' };
+  }
+}
+
 /**
  * Persist a Razorpay webhook's deduplication record and captured-payment
  * transition in one PostgreSQL transaction. If the order update fails, the
@@ -63,6 +81,7 @@ export async function processRazorpayWebhookEvent({
     }
 
     let orderId = null;
+    let captureApplied = false;
     if (eventType.startsWith('refund.')) {
       const states = { 'refund.created': 'pending', 'refund.processed': 'processed', 'refund.failed': 'failed' };
       const state = states[eventType];
@@ -118,22 +137,28 @@ export async function processRazorpayWebhookEvent({
       const processed = Number(totals?.processed);
       if (!Number.isSafeInteger(processed) || processed < 0 || processed > Number(order.total_paise)) retry();
       const refundState = processed === Number(order.total_paise) ? 'refunded' : processed > 0 ? 'partial' : 'pending';
+      const orderStatus = processed === Number(order.total_paise)
+        ? 'refunded'
+        : processed > 0
+          ? 'partially_refunded'
+          : 'refund_pending';
+      const lifecycleState = processed === Number(order.total_paise) ? 'REFUNDED' : 'REFUND_PENDING';
       await client.query(
-        `UPDATE orders SET status=$2, payment_status=$2, lifecycle_state='REFUND_PENDING',
+        `UPDATE orders SET status=$2, payment_status=$2, lifecycle_state=$5,
            refund_status=$3, refunded_paise=$4, updated_at=now()
          WHERE id=$1 AND status NOT IN ('cancelled','failed')`,
-        [order.id, processed === Number(order.total_paise) ? 'refunded' : processed > 0 ? 'partially_refunded' : 'refund_pending', refundState, processed]
+        [order.id, orderStatus, refundState, processed, lifecycleState]
       );
       orderId = null;
     }
     if (eventType === 'payment.captured') {
-      const amount = Number(payment.amount);
+      const amount = payment.amount;
       if (
         !payment.orderId ||
         !payment.paymentId ||
         payment.status !== 'captured' ||
         payment.currency !== 'INR' ||
-        Number(payment.amountRefunded || 0) !== 0 || Boolean(payment.refundStatus) ||
+        (payment.amountRefunded ?? 0) !== 0 || Boolean(payment.refundStatus) ||
         !Number.isSafeInteger(amount) ||
         amount <= 0
       ) {
@@ -171,6 +196,7 @@ export async function processRazorpayWebhookEvent({
         [payment.orderId, payment.paymentId, payment.currency, amount]
       );
       orderId = rows?.[0]?.id || null;
+      captureApplied = Boolean(orderId);
       if (!orderId) {
         const existing = await client.query(
           `SELECT id, status, razorpay_payment_id, total_inr, total_paise, currency, payment_status, refund_status, refunded_paise, paid_at, lifecycle_state
@@ -204,7 +230,7 @@ export async function processRazorpayWebhookEvent({
 
     await client.query('COMMIT');
     transactionOpen = false;
-    return { duplicate: false, orderId };
+    return { duplicate: false, orderId, captureApplied };
   } catch (error) {
     if (transactionOpen) {
       await client.query('ROLLBACK').catch(() => {});
@@ -216,7 +242,7 @@ export async function processRazorpayWebhookEvent({
 }
 
 /** The browser verification path shares the refund lock and hold check. */
-export async function markCapturedPaymentOnce(pool, orderId, paymentId, amountPaise, currency) {
+export async function markCapturedPaymentOnce(pool, orderId, paymentId, amountPaise, currency, customerId = null) {
   if (!orderId || !paymentId || !Number.isSafeInteger(amountPaise) || amountPaise <= 0 || currency !== 'INR') return null;
   const client = await pool.connect();
   let open = false;
@@ -238,10 +264,11 @@ export async function markCapturedPaymentOnce(pool, orderId, paymentId, amountPa
        payment_status = 'captured', total_paise = $3, currency = 'INR', lifecycle_state = 'PAYMENT_VERIFIED',
        paid_at = COALESCE(paid_at, now()), updated_at = now()
        WHERE razorpay_order_id = $1 AND status = 'pending' AND razorpay_payment_id IS NULL
+         AND user_id IS NOT DISTINCT FROM $5
          AND currency = $4 AND total_inr::bigint * 100 = $3 AND total_paise = $3
          AND payment_status = 'pending' AND lifecycle_state = 'PAYMENT_PENDING'
          AND refund_status = 'none' AND refunded_paise = 0
-       RETURNING id, total_inr, total_paise, currency, status, payment_status, lifecycle_state, paid_at, razorpay_payment_id, razorpay_order_id`, [orderId, paymentId, amountPaise, currency]
+       RETURNING id, total_inr, total_paise, currency, status, payment_status, lifecycle_state, paid_at, razorpay_payment_id, razorpay_order_id, refund_status, refunded_paise`, [orderId, paymentId, amountPaise, currency, customerId]
     );
     await client.query('COMMIT');
     open = false;
@@ -266,16 +293,16 @@ export async function confirmCapturedPayment({
   if (!verifySignature({ orderId, paymentId, signature })) {
     return { ok: false, status: 422, error: 'Payment signature verification failed.' };
   }
-  const payment = await fetchPayment(paymentId);
   const order = await getOrder(orderId);
   if (!order) return { ok: false, status: 409, error: 'The order record could not be found.' };
+  const payment = await fetchPayment(paymentId);
   if (payment.id !== paymentId || payment.order_id !== orderId) {
     return { ok: false, status: 422, error: 'Razorpay payment does not match this order.' };
   }
   if (payment.status !== 'captured') {
     return { ok: false, status: 409, error: 'Razorpay has not confirmed a captured payment yet.' };
   }
-  if (Number(payment.amount_refunded || 0) !== 0 || payment.refund_status) {
+  if ((payment.amount_refunded ?? 0) !== 0 || payment.refund_status) {
     return { ok: false, status: 409, error: 'Refunded payments require reconciliation.' };
   }
   if (order.status !== 'pending' && order.status !== 'paid') {

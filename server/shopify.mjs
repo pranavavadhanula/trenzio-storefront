@@ -6,7 +6,8 @@
  */
 
 import crypto from 'node:crypto';
-import { ensureSchema, isDatabaseConfigured, query as dbQuery } from './db.mjs';
+import { getPool, isDatabaseConfigured } from './db.mjs';
+import { assertPaymentSchemaReady } from './paymentSchema.mjs';
 import { getTrustedShopifyBuyerIp } from './shopifyBuyerIp.mjs';
 import { isCustomerReadyShopifyProduct } from '../src/services/productCatalog.mjs';
 
@@ -1230,7 +1231,59 @@ export function parseShopifyOrderForPrintrove(shopifyOrder, { printroveRows = []
   };
 }
 
-export async function ingestShopifyOrderWebhook({ rawBody, hmacHeader, webhookId, payload }) {
+async function persistImportedShopifyOrder(client, parsed, { lockRow = false } = {}) {
+  const existing = await client.query(
+    `SELECT id FROM orders WHERE id = $1 OR shopify_order_id = $2 LIMIT 1${lockRow ? ' FOR UPDATE' : ''}`,
+    [parsed.id, parsed.shopifyOrderId]
+  );
+  if (existing.rows.length > 0) {
+    return { orderId: existing.rows[0].id, inserted: false };
+  }
+
+  const orderStatus = parsed.isCancelled ? 'cancelled' : 'pending';
+  const submissionStatus = parsed.hasPrintroveItems && !parsed.isCancelled ? 'manual_review' : 'skipped';
+
+  // Hold imported Shopify orders in pending/manual_review without fabricating
+  // Razorpay capture evidence (total_paise, payment_status, lifecycle_state, paid_at).
+  const inserted = await client.query(
+    `INSERT INTO orders (
+       id, customer_email, customer_name, customer_phone,
+       shipping_address, shipping_details, items, subtotal_inr, discount_inr,
+       total_inr, currency, status,
+       printrove_submission_status, shopify_order_id, shopify_order_name, shopify_sync_status
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, $9, $10, $11, $12, $13, 'synced')
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+    [
+      parsed.id,
+      parsed.customerEmail || null,
+      parsed.customerName,
+      parsed.customerPhone || null,
+      parsed.shippingAddress,
+      JSON.stringify(parsed.shippingDetails),
+      JSON.stringify(parsed.items),
+      parsed.totalINR,
+      parsed.currency,
+      orderStatus,
+      submissionStatus,
+      parsed.shopifyOrderId,
+      parsed.shopifyOrderName,
+    ]
+  );
+
+  return { orderId: inserted.rows[0]?.id || parsed.id, inserted: inserted.rows.length > 0 };
+}
+
+export async function ingestShopifyOrderWebhook({
+  rawBody,
+  hmacHeader,
+  webhookId,
+  payload,
+  poolImpl = null,
+  isDatabaseConfiguredImpl = isDatabaseConfigured,
+  assertSchemaReadyImpl = assertPaymentSchemaReady,
+} = {}) {
   const secretConfigured = Boolean(String(deploymentEnv('SHOPIFY_WEBHOOK_SECRET') || '').trim());
   if (!secretConfigured) {
     throw new ShopifyConfigError(`${scopedEnvName('SHOPIFY_WEBHOOK_SECRET')} is not configured on the server.`);
@@ -1238,77 +1291,85 @@ export async function ingestShopifyOrderWebhook({ rawBody, hmacHeader, webhookId
   if (!verifyShopifyWebhookHmac(rawBody, hmacHeader)) {
     throw new ShopifyRequestError('Invalid Shopify webhook HMAC signature.', 401);
   }
-  if (!isDatabaseConfigured()) {
+  if (!isDatabaseConfiguredImpl()) {
     throw new ShopifyRequestError('Database must be configured to ingest Shopify orders.', 503);
   }
 
-  await ensureSchema();
   const rawText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody;
-  const orderJson = payload || (typeof rawText === 'string' && rawText ? JSON.parse(rawText) : {});
+  let orderJson;
+  try {
+    orderJson = payload || (typeof rawText === 'string' && rawText ? JSON.parse(rawText) : {});
+  } catch {
+    throw new ShopifyRequestError('Invalid Shopify webhook JSON payload.', 400);
+  }
+
+  const pool = poolImpl || getPool();
+  await assertSchemaReadyImpl(pool, { catalog: true });
+
   const eventKey = webhookId ? `shopify:${webhookId}` : `shopify:${orderJson.id}:${orderJson.updated_at || ''}`;
+  const client = await pool.connect();
+  let transactionOpen = false;
+  try {
+    await client.query('BEGIN');
+    transactionOpen = true;
 
-  const dedup = await dbQuery(
-    `INSERT INTO webhook_events (id, provider, event_type, payload)
-     VALUES ($1, 'shopify', 'orders/paid', $2)
-     ON CONFLICT (id) DO NOTHING
-     RETURNING id`,
-    [eventKey, JSON.stringify(orderJson)]
-  );
-  if (dedup.rows.length === 0) {
-    return { accepted: true, duplicate: true, orderId: null, shouldSubmitToPrintrove: false };
-  }
-
-  const { rows: printroveRows } = await dbQuery(
-    `SELECT id, printrove_product_id, name, price_inr, mockup, variants, shopify_product_id, shopify_variant_map
-     FROM printrove_products WHERE is_active = true`
-  );
-
-  const parsed = parseShopifyOrderForPrintrove(orderJson, { printroveRows });
-  if (!parsed) {
-    return { accepted: true, duplicate: false, orderId: null, shouldSubmitToPrintrove: false };
-  }
-
-  const existing = await dbQuery(
-    `SELECT id FROM orders WHERE id = $1 OR shopify_order_id = $2 LIMIT 1`,
-    [parsed.id, parsed.shopifyOrderId]
-  );
-
-  let trevoriOrderId = existing.rows[0]?.id || parsed.id;
-  if (existing.rows.length === 0) {
-    await dbQuery(
-      `INSERT INTO orders (
-         id, customer_email, customer_name, customer_phone,
-         shipping_address, shipping_details, items, subtotal_inr, discount_inr,
-         total_inr, currency, status, paid_at,
-         printrove_submission_status, shopify_order_id, shopify_order_name, shopify_sync_status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, $9, $10, $11, $12, $13, $14, 'synced')`,
-      [
-        trevoriOrderId,
-        parsed.customerEmail || null,
-        parsed.customerName,
-        parsed.customerPhone || null,
-        parsed.shippingAddress,
-        JSON.stringify(parsed.shippingDetails),
-        JSON.stringify(parsed.items),
-        parsed.totalINR,
-        parsed.currency,
-        parsed.isCancelled ? 'cancelled' : parsed.isPaid ? 'paid' : 'pending',
-        parsed.isPaid ? new Date() : null,
-        parsed.hasPrintroveItems ? 'pending' : 'skipped',
-        parsed.shopifyOrderId,
-        parsed.shopifyOrderName,
-      ]
+    const dedup = await client.query(
+      `INSERT INTO webhook_events (id, provider, event_type, payload)
+       VALUES ($1, 'shopify', 'orders/paid', $2)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id`,
+      [eventKey, JSON.stringify(orderJson)]
     );
-  }
+    if (dedup.rows.length === 0) {
+      await client.query('COMMIT');
+      transactionOpen = false;
+      return {
+        accepted: true,
+        duplicate: true,
+        orderId: null,
+        shouldSubmitToPrintrove: false,
+        manualReviewRequired: false,
+      };
+    }
 
-  return {
-    accepted: true,
-    duplicate: false,
-    orderId: trevoriOrderId,
-    shopifyOrderName: parsed.shopifyOrderName,
-    shouldSubmitToPrintrove: parsed.isPaid && !parsed.isCancelled && parsed.hasPrintroveItems,
-  };
+    const { rows: printroveRows } = await client.query(
+      `SELECT id, printrove_product_id, name, price_inr, mockup, variants, shopify_product_id, shopify_variant_map
+       FROM printrove_products WHERE is_active = true`
+    );
+
+    const parsed = parseShopifyOrderForPrintrove(orderJson, { printroveRows });
+    if (!parsed) {
+      await client.query('COMMIT');
+      transactionOpen = false;
+      return {
+        accepted: true,
+        duplicate: false,
+        orderId: null,
+        shouldSubmitToPrintrove: false,
+        manualReviewRequired: false,
+      };
+    }
+
+    const persisted = await persistImportedShopifyOrder(client, parsed, { lockRow: true });
+    await client.query('COMMIT');
+    transactionOpen = false;
+
+    return {
+      accepted: true,
+      duplicate: false,
+      orderId: persisted.orderId,
+      shopifyOrderName: parsed.shopifyOrderName,
+      shouldSubmitToPrintrove: false,
+      manualReviewRequired: Boolean(parsed.hasPrintroveItems && !parsed.isCancelled),
+    };
+  } catch (err) {
+    if (transactionOpen) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 const RECENT_PAID_ORDERS_QUERY = `
@@ -1365,67 +1426,41 @@ const RECENT_PAID_ORDERS_QUERY = `
   }
 `;
 
-export async function pollShopifyPaidOrdersIntoDb(limit = 20) {
-  if (!isShopifyAdminConfigured() || !isDatabaseConfigured()) {
-    return { polled: 0, ingested: 0, orderIdsToSubmit: [] };
+export async function pollShopifyPaidOrdersIntoDb(
+  limit = 20,
+  {
+    poolImpl = null,
+    isShopifyAdminConfiguredImpl = isShopifyAdminConfigured,
+    isDatabaseConfiguredImpl = isDatabaseConfigured,
+    assertSchemaReadyImpl = assertPaymentSchemaReady,
+    shopifyAdminGraphqlImpl = shopifyAdminGraphql,
+  } = {}
+) {
+  if (!isShopifyAdminConfiguredImpl() || !isDatabaseConfiguredImpl()) {
+    return { polled: 0, ingested: 0, heldForReview: 0, orderIdsToSubmit: [] };
   }
-  await ensureSchema();
 
-  const data = await shopifyAdminGraphql(RECENT_PAID_ORDERS_QUERY, { first: Math.min(50, Math.max(1, limit)) });
+  const pool = poolImpl || getPool();
+  await assertSchemaReadyImpl(pool, { catalog: true });
+
+  const data = await shopifyAdminGraphqlImpl(RECENT_PAID_ORDERS_QUERY, { first: Math.min(50, Math.max(1, limit)) });
   const nodes = data?.orders?.nodes || [];
-  const { rows: printroveRows } = await dbQuery(
+  const { rows: printroveRows } = await pool.query(
     `SELECT id, printrove_product_id, name, price_inr, mockup, variants, shopify_product_id, shopify_variant_map
      FROM printrove_products WHERE is_active = true`
   );
 
   let ingested = 0;
-  const orderIdsToSubmit = [];
+  let heldForReview = 0;
 
   for (const node of nodes) {
     const parsed = parseShopifyOrderForPrintrove(node, { printroveRows });
     if (!parsed || !parsed.hasPrintroveItems) continue;
 
-    const existing = await dbQuery(
-      `SELECT id, printrove_order_id FROM orders WHERE shopify_order_id = $1 OR id = $2 LIMIT 1`,
-      [parsed.shopifyOrderId, parsed.id]
-    );
-    if (existing.rows.length > 0) {
-      if (!existing.rows[0].printrove_order_id && parsed.isPaid && !parsed.isCancelled) {
-        orderIdsToSubmit.push(existing.rows[0].id);
-      }
-      continue;
-    }
-
-    await dbQuery(
-      `INSERT INTO orders (
-         id, customer_email, customer_name, customer_phone,
-         shipping_address, shipping_details, items, subtotal_inr, discount_inr,
-         total_inr, currency, status, paid_at,
-         printrove_submission_status, shopify_order_id, shopify_order_name, shopify_sync_status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, $9, $10, $11, 'pending', $12, $13, 'synced')
-       ON CONFLICT (id) DO NOTHING`,
-      [
-        parsed.id,
-        parsed.customerEmail || null,
-        parsed.customerName,
-        parsed.customerPhone || null,
-        parsed.shippingAddress,
-        JSON.stringify(parsed.shippingDetails),
-        JSON.stringify(parsed.items),
-        parsed.totalINR,
-        parsed.currency,
-        parsed.isCancelled ? 'cancelled' : parsed.isPaid ? 'paid' : 'pending',
-        parsed.isPaid ? new Date() : null,
-        parsed.shopifyOrderId,
-        parsed.shopifyOrderName,
-      ]
-    );
-    ingested += 1;
-    if (parsed.isPaid && !parsed.isCancelled) {
-      orderIdsToSubmit.push(parsed.id);
-    }
+    const persisted = await persistImportedShopifyOrder(pool, parsed);
+    if (persisted.inserted) ingested += 1;
+    if (!parsed.isCancelled) heldForReview += 1;
   }
 
-  return { polled: nodes.length, ingested, orderIdsToSubmit };
+  return { polled: nodes.length, ingested, heldForReview, orderIdsToSubmit: [] };
 }

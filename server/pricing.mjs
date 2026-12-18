@@ -45,6 +45,18 @@ export function computeOrderTotals(subtotalINR, coupon) {
   return { subtotalINR: safeSubtotal, discountINR, shippingINR, totalINR };
 }
 
+export function computeVerifiedCartTotals(items = [], couponCode = '') {
+  const subtotalINR = (Array.isArray(items) ? items : []).reduce(
+    (sum, item) => sum + Number(item?.unitPriceINR || 0) * Number(item?.quantity || 0),
+    0
+  );
+  const normalizedCode = couponCode ? String(couponCode).trim().toUpperCase() : '';
+  const coupon = normalizedCode ? findCoupon(normalizedCode, subtotalINR) : null;
+  const totals = computeOrderTotals(subtotalINR, coupon);
+
+  return { subtotalINR, coupon, totals };
+}
+
 export function matchesExpectedOrderTotal(expectedTotalINR, authoritativeTotalINR) {
   const expected = Number(expectedTotalINR);
   return Number.isSafeInteger(expected) && expected === authoritativeTotalINR;

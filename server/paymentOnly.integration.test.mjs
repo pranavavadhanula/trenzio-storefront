@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { realpathSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
@@ -12,19 +13,27 @@ test('disposable local payment persistence', async () => {
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.username, 'trevori_test');
   assert.equal(url.pathname, '/trevori_financial_test');
-  assert.match(dir, /^\/private\/tmp\/trevori-pg17-[A-Za-z0-9]+\/data$/);
+  assert.match(dir, /^\/(?:private\/)?tmp\/trevori-pg17-[A-Za-z0-9]+\/data$/);
   assert.equal(realpathSync(dir), dir);
   assert.equal(readFileSync(join(dirname(dir), 'trevori-test-owner'), 'utf8'), 'trevori-financial-disposable');
-  const pool = new pg.Pool({ connectionString: url.toString(), ssl: false });
+
+  // Isolate tables in a per-test schema so concurrent integration runs cannot race on public.
+  const isolatedSchema = `payment_only_${randomBytes(6).toString('hex')}`;
+  const bootstrapPool = new pg.Pool({ connectionString: url.toString(), ssl: false });
+  await bootstrapPool.query(`CREATE SCHEMA ${isolatedSchema}`);
+  const isolatedUrl = new URL(url.toString());
+  isolatedUrl.searchParams.set('options', `-c search_path=${isolatedSchema}`);
+  const pool = new pg.Pool({ connectionString: isolatedUrl.toString(), ssl: false });
   try {
-    const {rows:[identity]} = await pool.query("SELECT current_database() AS db, current_user AS role, current_setting('data_directory') AS dir, current_setting('listen_addresses') AS listen, current_setting('server_version_num')::int AS version");
+    const {rows:[identity]} = await pool.query("SELECT current_database() AS db, current_user AS role, current_schema() AS schema_name, current_setting('data_directory') AS dir, current_setting('listen_addresses') AS listen, current_setting('server_version_num')::int AS version");
     assert.equal(identity.db, 'trevori_financial_test');
     assert.equal(identity.role, 'trevori_test');
+    assert.equal(identity.schema_name, isolatedSchema);
     assert.equal(identity.dir, dir);
     assert.equal(identity.listen, '127.0.0.1');
     assert.ok(identity.version >= 170000 && identity.version < 180000);
     await pool.query(`CREATE TABLE orders (
-      id text PRIMARY KEY, razorpay_order_id text UNIQUE, razorpay_payment_id text UNIQUE,
+      id text PRIMARY KEY, user_id text, razorpay_order_id text UNIQUE, razorpay_payment_id text UNIQUE,
       total_inr integer NOT NULL, total_paise integer NOT NULL DEFAULT 0,
       currency text NOT NULL DEFAULT 'INR', status text NOT NULL DEFAULT 'pending',
       payment_status text NOT NULL DEFAULT 'pending', refund_status text NOT NULL DEFAULT 'none',
@@ -36,7 +45,12 @@ test('disposable local payment persistence', async () => {
         status text NOT NULL, idempotency_key text UNIQUE, provider_payload jsonb NOT NULL DEFAULT '{}',
         updated_at timestamptz DEFAULT now());`);
     await pool.query("INSERT INTO orders(id,razorpay_order_id,total_inr,total_paise,lifecycle_state) VALUES ('a','order_a',949,94900,'PAYMENT_PENDING'),('b','order_b',949,94900,'PAYMENT_PENDING')");
-    const callbacks = await Promise.all([1,2].map(() => markCapturedPaymentOnce(pool,'order_a','pay_a',94900,'INR')));
+    await pool.query("UPDATE orders SET user_id='owner-a' WHERE id='a'");
+    for (const caller of [null, 'owner-b']) {
+      assert.equal(await markCapturedPaymentOnce(pool,'order_a','pay_a',94900,'INR',caller), null);
+    }
+    assert.equal((await pool.query("SELECT status FROM orders WHERE id='a'")).rows[0].status, 'pending');
+    const callbacks = await Promise.all([1,2].map(() => markCapturedPaymentOnce(pool,'order_a','pay_a',94900,'INR','owner-a')));
     assert.equal(callbacks.filter(Boolean).length, 1);
     const event = {pool,eventKey:'capture_b',eventType:'payment.captured',eventPayload:{},
       payment:{orderId:'order_b',paymentId:'pay_b',amount:94900,currency:'INR',status:'captured'}};
@@ -54,9 +68,33 @@ test('disposable local payment persistence', async () => {
       payment:{refundPaymentId:'pay_b',refundId:'rf_b',refundAmount:94900,refundCurrency:'INR'}};
     await Promise.all([1,2].map(() => processRazorpayWebhookEvent(refund)));
     const {rows:[refunded]} = await pool.query("SELECT * FROM orders WHERE id='b'");
+    assert.equal(refunded.status,'refunded');
+    assert.equal(refunded.payment_status,'refunded');
+    assert.equal(refunded.refund_status,'refunded');
+    assert.equal(refunded.lifecycle_state,'REFUNDED');
     assert.equal(refunded.refunded_paise,94900); assert.equal(hasAuthoritativeCapturedPayment(refunded),false);
     assert.equal(Number((await pool.query('SELECT count(*) FROM refunds')).rows[0].count),1);
     await assert.rejects(() => processRazorpayWebhookEvent({...event,eventKey:'late_capture'}), error => error.code === 'RAZORPAY_WEBHOOK_RETRYABLE');
+
+    // Full pending -> partial -> out-of-order delayed -> full REFUNDED lifecycle verification on real PG17.
+    await pool.query("INSERT INTO orders(id,razorpay_order_id,razorpay_payment_id,total_inr,total_paise,status,payment_status,lifecycle_state,paid_at) VALUES ('g','order_g','pay_g',1000,100000,'paid','captured','PAYMENT_VERIFIED',now())");
+    await processRazorpayWebhookEvent({pool,eventKey:'refund_g_created',eventType:'refund.created',eventPayload:{},
+      payment:{refundPaymentId:'pay_g',refundId:'rf_g1',refundAmount:40000,refundCurrency:'INR'}});
+    const {rows:[gPending]} = await pool.query("SELECT status,payment_status,refund_status,lifecycle_state,refunded_paise FROM orders WHERE id='g'");
+    assert.deepEqual(gPending, {status:'refund_pending',payment_status:'refund_pending',refund_status:'pending',lifecycle_state:'REFUND_PENDING',refunded_paise:0});
+    await processRazorpayWebhookEvent({pool,eventKey:'refund_g_partial',eventType:'refund.processed',eventPayload:{},
+      payment:{refundPaymentId:'pay_g',refundId:'rf_g1',refundAmount:40000,refundCurrency:'INR'}});
+    const {rows:[gPartial]} = await pool.query("SELECT status,payment_status,refund_status,lifecycle_state,refunded_paise FROM orders WHERE id='g'");
+    assert.deepEqual(gPartial, {status:'partially_refunded',payment_status:'partially_refunded',refund_status:'partial',lifecycle_state:'REFUND_PENDING',refunded_paise:40000});
+    await processRazorpayWebhookEvent({pool,eventKey:'refund_g_full',eventType:'refund.processed',eventPayload:{},
+      payment:{refundPaymentId:'pay_g',refundId:'rf_g2',refundAmount:60000,refundCurrency:'INR'}});
+    await processRazorpayWebhookEvent({pool,eventKey:'refund_g_late_failed',eventType:'refund.failed',eventPayload:{},
+      payment:{refundPaymentId:'pay_g',refundId:'rf_g2',refundAmount:60000,refundCurrency:'INR'}});
+    const dupFull = await processRazorpayWebhookEvent({pool,eventKey:'refund_g_full',eventType:'refund.processed',eventPayload:{},
+      payment:{refundPaymentId:'pay_g',refundId:'rf_g2',refundAmount:60000,refundCurrency:'INR'}});
+    assert.equal(dupFull.duplicate,true);
+    const {rows:[gFull]} = await pool.query("SELECT status,payment_status,refund_status,lifecycle_state,refunded_paise FROM orders WHERE id='g'");
+    assert.deepEqual(gFull, {status:'refunded',payment_status:'refunded',refund_status:'refunded',lifecycle_state:'REFUNDED',refunded_paise:100000});
 
     // Unmatched authenticated refunds remain durable and block both capture paths.
     await pool.query("INSERT INTO orders(id,razorpay_order_id,total_inr,total_paise,lifecycle_state) VALUES ('c','order_c',949,94900,'PAYMENT_PENDING'),('d','order_d',949,94900,'PAYMENT_PENDING')");
@@ -137,9 +175,13 @@ test('disposable local payment persistence', async () => {
       await lockE.query('COMMIT');
       await Promise.all([capturePromise,refundPromise]);
       const {rows:[e]} = await pool.query("SELECT * FROM orders WHERE id='e'");
-      assert.equal(e.status,'refunded'); assert.equal(e.refunded_paise,94900);
+      assert.equal(e.status,'refunded'); assert.equal(e.lifecycle_state,'REFUNDED'); assert.equal(e.refunded_paise,94900);
       assert.equal(hasAuthoritativeCapturedPayment(e),false);
       assert.equal(await markCapturedPaymentOnce(pool,'order_e','pay_e',94900,'INR'),null);
     } finally { await lockE.query('ROLLBACK').catch(()=>{}); lockE.release(); }
-  } finally { await pool.end(); }
+  } finally {
+    await pool.end();
+    await bootstrapPool.query(`DROP SCHEMA IF EXISTS ${isolatedSchema} CASCADE`).catch(() => {});
+    await bootstrapPool.end();
+  }
 });
