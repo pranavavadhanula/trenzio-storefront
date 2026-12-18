@@ -49,7 +49,7 @@ function createTransactionalPool({ failOrderUpdate = false, unmatchedOrderUpdate
           if (statement.startsWith('SELECT id, status, razorpay_payment_id')) {
             return state.orderStatus === 'paid'
               ? { rows: [{ id: 'TRV-order-1', status: state.orderStatus, razorpay_payment_id: state.paymentId,
-                total_inr: 1250, currency: 'INR' }] }
+                total_inr: 1250, total_paise: 125000, currency: 'INR', payment_status: 'captured', lifecycle_state: 'PAYMENT_VERIFIED', refund_status: 'none', refunded_paise: 0, paid_at: new Date() }] }
               : { rows: [] };
           }
           if (statement === 'COMMIT') {
@@ -199,22 +199,25 @@ test('captured events with refund evidence roll back', async () => {
   }
 });
 
-test('refund events hold paid orders without initiating fulfilment', async () => {
+test('refund events persist and hold the order in the same transaction', async () => {
   const statements = [];
   const pool = { async connect() { return {
     async query(sql) {
       statements.push(sql);
       if (sql.includes('INSERT INTO webhook_events')) return { rows: [{ id: 'refund-event' }] };
+      if (sql.includes('SELECT id, total_paise, currency FROM orders')) return { rows: [{ id:'order',total_paise:1000,currency:'INR' }] };
+      if (sql.includes('sum(amount_paise)')) return { rows: [{processed:'100'}] };
       return { rows: [] };
     },
     release() {},
   }; } };
   const result = await processRazorpayWebhookEvent({
     pool, eventKey: 'refund-event', eventType: 'refund.processed', eventPayload: {},
-    payment: { refundPaymentId: 'pay_1', refundId: 'rfnd_1', refundAmount: 100, refundCurrency: 'INR' },
+    payment: { refundPaymentId:'pay_1', refundId:'rfnd_1', refundAmount:100, refundCurrency:'INR' },
   });
   assert.equal(result.orderId, null);
-  assert.ok(statements.some(sql => sql.includes("status = 'refund_pending'")));
+  assert.ok(statements.some(sql => sql.includes('INSERT INTO refunds')));
+  assert.ok(statements.some(sql => sql.includes('refunded_paise=$4')));
   assert.equal(statements.at(-1), 'COMMIT');
 });
 
@@ -230,7 +233,7 @@ test('a recorded refund prevents callback and webhook capture after out-of-order
       },
       release() {},
     }; } };
-    if (callback) assert.equal(await markCapturedPaymentOnce(pool, 'order_1', 'pay_1'), null);
+    if (callback) assert.equal(await markCapturedPaymentOnce(pool, 'order_1', 'pay_1', 125000, 'INR'), null);
     else await assert.rejects(() => processRazorpayWebhookEvent({ pool, ...event }), /refund/);
     assert.ok(statements.some(sql => sql.includes('pg_advisory_xact_lock')));
     assert.ok(statements.includes('ROLLBACK'));

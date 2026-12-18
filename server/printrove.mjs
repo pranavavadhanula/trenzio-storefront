@@ -2238,20 +2238,20 @@ export function mapPrintroveStatusToTrevori(printroveStatus, trackingEvents = []
 }
 
 export function hasAuthoritativeCapturedPayment(orderRow) {
-  if (!orderRow || String(orderRow.status || '').toLowerCase() !== 'paid') return false;
-
+  if (!orderRow || orderRow.shopify_imported === true || orderRow.status !== 'paid' || orderRow.payment_status !== 'captured' ||
+      orderRow.lifecycle_state !== 'PAYMENT_VERIFIED' || orderRow.refund_status !== 'none') return false;
   const totalINR = Number(orderRow.total_inr);
-  const currency = String(orderRow.currency || '').trim().toUpperCase();
+  const totalPaise = Number(orderRow.total_paise);
   const paidAt = orderRow.paid_at && new Date(orderRow.paid_at).getTime();
-  if (!paidAt || !Number.isFinite(paidAt) || paidAt > Date.now() || !Number.isFinite(totalINR) || totalINR <= 0 || currency !== 'INR') return false;
-
-  const hasRazorpayCapture =
-    currency === 'INR' &&
-    Boolean(String(orderRow.razorpay_order_id || '').trim()) &&
+  if (!paidAt || !Number.isFinite(paidAt) || paidAt > Date.now() ||
+      !Number.isSafeInteger(totalINR) || totalINR <= 0 ||
+      !Number.isSafeInteger(totalPaise) || totalPaise <= 0 ||
+      !Number.isSafeInteger(totalINR * 100) || totalPaise !== totalINR * 100 ||
+      orderRow.currency !== 'INR' || orderRow.refunded_paise == null ||
+      Number(orderRow.refunded_paise) !== 0) return false;
+  // The capture transaction binds these IDs to the verified provider amount.
+  return Boolean(String(orderRow.razorpay_order_id || '').trim()) &&
     Boolean(String(orderRow.razorpay_payment_id || '').trim());
-  // A historical Shopify order ID cannot establish its current financial
-  // state. Hold Shopify-only orders until current payment evidence is available.
-  return hasRazorpayCapture;
 }
 
 function hasPrintroveItems(items) {

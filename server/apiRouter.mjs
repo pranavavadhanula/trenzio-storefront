@@ -53,6 +53,7 @@ import { computeOrderTotals, findCoupon, matchesExpectedOrderTotal } from './pri
 import {
   confirmCapturedPayment,
   markCapturedPaymentOnce,
+  orderTotalPaise,
   processRazorpayWebhookEvent,
   shouldAutoSubmitSupplier,
 } from './paymentFlow.mjs';
@@ -1006,9 +1007,10 @@ async function handleCreateOrder(req, res) {
   const subtotalINR = items.reduce((sum, item) => sum + item.unitPriceINR * item.quantity, 0);
   const coupon = findCoupon(couponCode, subtotalINR);
   const totals = computeOrderTotals(subtotalINR, coupon);
-  if (totals.totalINR <= 0) {
+  if (!Number.isSafeInteger(totals.totalINR) || totals.totalINR <= 0 || !Number.isSafeInteger(totals.totalINR * 100)) {
     throw new AuthError('This order is not payable. Please review your bag.', 400);
   }
+  const totalPaise = orderTotalPaise(totals.totalINR);
   if (!matchesExpectedOrderTotal(body.amountINR, totals.totalINR)) {
     throw new AuthError('The product price or final total changed. Please review your bag before paying.', 409);
   }
@@ -1045,16 +1047,16 @@ async function handleCreateOrder(req, res) {
   await query(
     `INSERT INTO orders (
        id, user_id, customer_name, customer_email, customer_phone, items,
-       coupon_code, subtotal_inr, discount_inr, shipping_inr, total_inr,
-       currency, status, shipping_address, shipping_details, idempotency_key,
+       coupon_code, subtotal_inr, discount_inr, shipping_inr, total_inr, total_paise,
+       currency, status, payment_status, lifecycle_state, shipping_address, shipping_details, idempotency_key,
        printrove_submission_status
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'INR','pending',$12,$13,$14,$15)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$16,'INR','pending','pending','PAYMENT_PENDING',$12,$13,$14,$15)
      ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
     [publicOrderId, session?.user_id || null, shipping.name, shipping.email, shipping.phone,
       JSON.stringify(items), coupon?.code || null, totals.subtotalINR, totals.discountINR,
       totals.shippingINR, totals.totalINR, shipping.formattedAddress,
       JSON.stringify(shippingRecord),
-      idempotencyKey || null, containsPrintrove ? 'pending' : 'none']
+      idempotencyKey || null, containsPrintrove ? 'pending' : 'none', totalPaise]
   );
 
   const persisted = await query('SELECT id, razorpay_order_id FROM orders WHERE id = $1 LIMIT 1', [publicOrderId]);
@@ -1119,10 +1121,10 @@ async function handleVerifyPayment(req, res) {
     verifySignature: verifyRazorpayPaymentSignature,
     fetchPayment: fetchRazorpayPayment,
     getOrder: async (orderId) => (await query(
-      'SELECT id, total_inr, currency, status, razorpay_payment_id FROM orders WHERE razorpay_order_id = $1 LIMIT 1',
+      'SELECT id, total_inr, total_paise, currency, status, payment_status, refund_status, refunded_paise, paid_at, lifecycle_state, razorpay_payment_id, razorpay_order_id FROM orders WHERE razorpay_order_id = $1 LIMIT 1',
       [orderId]
     )).rows[0] || null,
-    markPaidOnce: (orderId, paymentId) => markCapturedPaymentOnce(getPool(), orderId, paymentId),
+    markPaidOnce: (orderId, paymentId, amount, currency) => markCapturedPaymentOnce(getPool(), orderId, paymentId, amount, currency),
   });
   if (!confirmation.ok) throw new AuthError(confirmation.error, confirmation.status);
   const order = confirmation.order;

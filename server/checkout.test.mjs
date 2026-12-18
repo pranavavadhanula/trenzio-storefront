@@ -15,7 +15,7 @@ import { handleApiRequest } from './apiRouter.mjs';
 import { getProductRoutePath } from '../src/services/productCatalog.mjs';
 
 const paymentInput = { orderId: 'order_test_1', paymentId: 'pay_test_1', signature: 'valid' };
-const pendingOrder = { id: 'TRV-test', total_inr: 2499, currency: 'INR', status: 'pending', razorpay_payment_id: null };
+const pendingOrder = { id: 'TRV-test', total_inr: 2499, total_paise: 249900, currency: 'INR', status: 'pending', payment_status: 'pending', refund_status: 'none', refunded_paise: 0, lifecycle_state: 'PAYMENT_PENDING', paid_at: null, razorpay_order_id: 'order_test_1', razorpay_payment_id: null };
 const capturedPayment = { id: 'pay_test_1', order_id: 'order_test_1', status: 'captured', amount: 249900, currency: 'INR' };
 
 function deps(overrides = {}) {
@@ -30,7 +30,7 @@ function deps(overrides = {}) {
     markPaidOnce: async (_orderId, paymentId) => {
       writes += 1;
       if (currentOrder.status !== 'pending') return null;
-      currentOrder = { ...currentOrder, status: 'paid', razorpay_payment_id: paymentId };
+      currentOrder = { ...currentOrder, status: 'paid', payment_status: 'captured', lifecycle_state: 'PAYMENT_VERIFIED', paid_at: new Date(), razorpay_payment_id: paymentId };
       return { ...currentOrder };
     },
     ...overrides,
