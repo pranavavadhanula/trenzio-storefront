@@ -6,6 +6,7 @@
  * single place means local development and production behave identically.
  */
 import crypto from 'node:crypto';
+import { readRawWebhookBody } from './rawWebhookBody.mjs';
 import { handlePreviewDatabaseDiagnostic } from './previewDatabaseDiagnostic.mjs';
 import { DatabaseNotConfiguredError, getPool, isDatabaseConfigured, query } from './db.mjs';
 import { assertPaymentSchemaReady } from './paymentSchema.mjs';
@@ -1173,7 +1174,7 @@ async function handleVerifyPayment(req, res) {
 }
 
 async function handleRazorpayWebhook(req, res) {
-  const rawBody = await readRawBody(req, MAX_BODY_BYTES);
+  const rawBody = await readRawWebhookBody(req, MAX_BODY_BYTES);
   const signature = String(req.headers?.['x-razorpay-signature'] || '');
 
   if (!getRazorpayWebhookSecret()) {
@@ -1187,7 +1188,13 @@ async function handleRazorpayWebhook(req, res) {
     throw new AuthError('Invalid Razorpay webhook signature.', 401);
   }
 
-  const event = rawBody ? JSON.parse(rawBody) : {};
+  let event;
+  try {
+    event = JSON.parse(rawBody.toString('utf8'));
+    if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.event !== 'string') throw new Error();
+  } catch {
+    throw new AuthError('Invalid Razorpay webhook payload.', 400);
+  }
   const eventType = String(event?.event || '');
   const paymentEntity = event?.payload?.payment?.entity || {};
   const refundEntity = event?.payload?.refund?.entity || {};
